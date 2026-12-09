@@ -173,7 +173,25 @@ importers:
         specifier: ^7.0.2
         version: 7.0.2
 
+  packages/cli:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+      '@agent-mapae/provider-email':
+        specifier: workspace:*
+        version: link:../provider-email
+      '@agent-mapae/providers-mock':
+        specifier: workspace:*
+        version: link:../providers-mock
+
   packages/core: {}
+
+  packages/provider-email:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/providers-mock:
     dependencies:
