@@ -1,0 +1,25 @@
+{
+  "name": "@agent-mapae/cli",
+  "version": "0.0.1",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "agent-mapae": "./dist/bin.js"
+  },
+  "dependencies": {
+    "@agent-mapae/core": "workspace:*",
+    "@agent-mapae/provider-email": "workspace:*",
+    "@agent-mapae/providers-mock": "workspace:*"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/demo.d.ts",
+      "import": "./dist/demo.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test dist/*.test.js",
+    "demo": "node dist/bin.js demo"
+  }
+}

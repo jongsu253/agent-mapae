@@ -11,7 +11,7 @@ Inspired by the Joseon-era *Mapae* medallion, an agent receives a single verifia
 
 1. **Control Plane is the source of truth**: Persistent agent identity (`agentId`), sponsor/organization binding, Mapae lifecycle state machine, Ed25519 signing keys, and audit logs live in the Control Plane.
 2. **Capability Providers are swappable adapters**: `email`, `phone`, `auth`, `wallet`, and `verification` sit behind a thin `CapabilityProvider` contract (`provision`, `suspend`, `revoke`, `getStatus`). Replacing an external vendor with a self-hosted adapter must not change the agent's identity.
-3. **Offline-first verification**: Issued Mapae tokens use Ed25519 JWS (`EdDSA`) verifiable against a public JWKS document without calling the Control Plane, with an optional revocation hook.
+3. **Offline-first verification**: Issued Mapae tokens use `EdDSA` (Ed25519) by default or opt-in post-quantum `ML-DSA-65` (via Node 24+ `node:crypto`), verifiable offline against a public JWKS document with an optional revocation hook.
 4. **Partial-failure resilience**: Each capability binding tracks its own status (`pending`, `active`, `suspended`, `failed`, `revoked`). A failing or missing provider must never block Mapae issuance, suspension, or revocation.
 5. **Kill-switch fan-out**: Suspending or revoking a Mapae propagates across all bound capability providers via `Promise.allSettled`, recording per-provider outcomes and errors.
 6. **Identifier portability**: Organization-owned domains and namespaces stay decoupled from underlying capability providers.
@@ -27,9 +27,10 @@ Inspired by the Joseon-era *Mapae* medallion, an agent receives a single verifia
 
 ## Workspace Layout
 
-- `packages/core` (`@agent-mapae/core`) — Domain model, lifecycle state machine, Ed25519 signing/JWKS verification, `CapabilityProvider` registry, and `MapaeControlPlane`.
+- `packages/core` (`@agent-mapae/core`) — Domain model, lifecycle state machine, `EdDSA` / `ML-DSA-65` signing & JWKS verification, `CapabilityProvider` registry, and `MapaeControlPlane`.
 - `packages/providers-mock` (`@agent-mapae/providers-mock`) — Zero-config in-memory capability providers and end-to-end lifecycle tests.
-- Planned: `packages/provider-*` (real vendor/self-hosted adapters) and `packages/cli` (quickstart CLI).
+- `packages/provider-email` (`@agent-mapae/provider-email`) — Reference email adapters (`Resend`, `AgentMail`, `SMTP+IMAP`).
+- `packages/cli` (`@agent-mapae/cli`) — Zero-config quickstart demo (`pnpm demo`, `pnpm demo:pqc`).
 
 ## Commands & Completion Gate
 
