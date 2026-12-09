@@ -187,7 +187,31 @@ importers:
 
   packages/core: {}
 
+  packages/provider-auth:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/provider-email:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/provider-phone:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/provider-verification:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+
+  packages/provider-wallet:
     dependencies:
       '@agent-mapae/core':
         specifier: workspace:*
