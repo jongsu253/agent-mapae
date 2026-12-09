@@ -1,0 +1,119 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  exportJwks,
+  generateSigningKeyPair,
+  signMapaeToken,
+  verifyMapaeToken,
+  type MapaeTokenClaims,
+} from "./index.js";
+
+function makeClaims(nowSeconds: number, ttlSeconds: number = 3600): MapaeTokenClaims {
+  return {
+    iss: "https://mapae.example.com",
+    sub: "agt_001",
+    jti: "mapae_001",
+    ver: 1,
+    iat: nowSeconds,
+    exp: nowSeconds + ttlSeconds,
+    name: "Zero",
+    sponsorSnapshot: {
+      organizationId: "org_001",
+      sponsorId: "usr_001",
+      domain: "example.com",
+    },
+    capabilitiesSnapshot: {},
+  };
+}
+
+describe("Ed25519 signing and offline JWKS verification", () => {
+  it("verifies a valid token offline via JWKS", async () => {
+    const key = generateSigningKeyPair("kid_1", new Date("2026-12-09T00:00:00Z"));
+    const jwks = exportJwks([key]);
+    const now = new Date("2026-12-09T00:10:00Z");
+    const claims = makeClaims(Math.floor(now.getTime() / 1000));
+
+    const token = signMapaeToken(claims, key);
+    const result = await verifyMapaeToken(token, {
+      jwks,
+      expectedIssuer: "https://mapae.example.com",
+      now,
+    });
+
+    assert.equal(result.valid, true);
+    if (result.valid) {
+      assert.equal(result.kid, "kid_1");
+      assert.equal(result.claims.sub, "agt_001");
+      assert.equal(result.claims.jti, "mapae_001");
+    }
+  });
+
+  it("rejects malformed tokens, tampered payloads, and tampered signatures", async () => {
+    const key = generateSigningKeyPair("kid_1");
+    const jwks = exportJwks([key]);
+    const now = new Date();
+    const token = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), key);
+
+    const malformed = await verifyMapaeToken("not-a-jws", { jwks, now });
+    assert.deepEqual(malformed, {
+      valid: false,
+      reason: "malformed",
+      detail: "Token must have 3 JWS segments",
+    });
+
+    const [h, p, s] = token.split(".");
+    const tamperedPayload = Buffer.from(
+      JSON.stringify({ ...makeClaims(Math.floor(now.getTime() / 1000)), sub: "agt_evil" }),
+    ).toString("base64url");
+    const tamperedRes = await verifyMapaeToken(`${h}.${tamperedPayload}.${s}`, { jwks, now });
+    assert.deepEqual(tamperedRes, { valid: false, reason: "invalid_signature" });
+
+    const flippedSig = `${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`;
+    const badSigRes = await verifyMapaeToken(`${h}.${p}.${flippedSig}`, { jwks, now });
+    assert.deepEqual(badSigRes, { valid: false, reason: "invalid_signature" });
+  });
+
+  it("rejects unknown kid, expired token, issuer mismatch, and revoked token", async () => {
+    const key1 = generateSigningKeyPair("kid_1");
+    const key2 = generateSigningKeyPair("kid_2");
+    const now = new Date("2026-12-09T01:00:00Z");
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const token = signMapaeToken(makeClaims(nowSec, 60), key1);
+
+    const unknownKid = await verifyMapaeToken(token, { jwks: exportJwks([key2]), now });
+    assert.equal(unknownKid.valid, false);
+    if (!unknownKid.valid) assert.equal(unknownKid.reason, "unknown_kid");
+
+    const expired = await verifyMapaeToken(token, {
+      jwks: exportJwks([key1]),
+      now: new Date("2026-12-09T01:02:00Z"),
+    });
+    assert.deepEqual(expired, { valid: false, reason: "expired" });
+
+    const wrongIssuer = await verifyMapaeToken(token, {
+      jwks: exportJwks([key1]),
+      expectedIssuer: "https://other.example.com",
+      now,
+    });
+    assert.equal(wrongIssuer.valid, false);
+    if (!wrongIssuer.valid) assert.equal(wrongIssuer.reason, "issuer_mismatch");
+
+    const revoked = await verifyMapaeToken(token, {
+      jwks: exportJwks([key1]),
+      now,
+      isRevoked: async (id) => id === "mapae_001",
+    });
+    assert.deepEqual(revoked, { valid: false, reason: "revoked" });
+  });
+
+  it("supports key rotation grace period when old key stays in JWKS", async () => {
+    const key1 = generateSigningKeyPair("kid_1");
+    const key2 = generateSigningKeyPair("kid_2");
+    const jwks = exportJwks([key1, key2]);
+    const now = new Date();
+    const tokenFromOldKey = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), key1);
+
+    const result = await verifyMapaeToken(tokenFromOldKey, { jwks, now });
+    assert.equal(result.valid, true);
+  });
+});

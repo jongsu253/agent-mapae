@@ -1,0 +1,133 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import {
+  InvalidTransitionError,
+  MapaeControlPlane,
+  ProviderRegistry,
+  type CapabilityBinding,
+  type CapabilityProvider,
+} from "./index.js";
+
+function makeStubProvider(
+  kind: CapabilityProvider["kind"],
+  providerId: string,
+  options: { failProvision?: boolean; failRevoke?: boolean } = {},
+): CapabilityProvider {
+  return {
+    kind,
+    providerId,
+    async provision(ctx): Promise<CapabilityBinding> {
+      if (options.failProvision) {
+        throw new Error(`${providerId} provision error`);
+      }
+      return {
+        kind,
+        providerId,
+        externalRef: `${providerId}:${ctx.identity.agentId}`,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      };
+    },
+    async suspend(_mapaeId, binding): Promise<CapabilityBinding> {
+      return { ...binding, status: "suspended", updatedAt: new Date().toISOString() };
+    },
+    async revoke(_mapaeId, binding): Promise<CapabilityBinding> {
+      if (options.failRevoke) {
+        throw new Error(`${providerId} revoke error`);
+      }
+      return { ...binding, status: "revoked", updatedAt: new Date().toISOString() };
+    },
+    async getStatus(_mapaeId, binding) {
+      return binding.status;
+    },
+  };
+}
+
+describe("MapaeControlPlane", () => {
+  it("handles partial failures on issue without blocking activation", async () => {
+    const registry = new ProviderRegistry()
+      .register(makeStubProvider("email", "stub-email"))
+      .register(makeStubProvider("phone", "stub-phone", { failProvision: true }));
+
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1", domain: "example.com" },
+      actorId: "usr_1",
+      capabilities: ["email", "phone", "wallet"],
+    });
+
+    assert.equal(issued.record.status, "active");
+    assert.equal(issued.record.capabilities.email?.status, "active");
+    assert.equal(issued.record.capabilities.phone?.status, "failed");
+    assert.equal(issued.record.capabilities.wallet?.status, "failed");
+    assert.equal(issued.partialFailures.length, 2);
+
+    const verified = await cp.verify(issued.token);
+    assert.equal(verified.valid, true);
+  });
+
+  it("preserves agentId across reissue and provider swap", async () => {
+    const registry = new ProviderRegistry().register(makeStubProvider("email", "email-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1", domain: "example.com" },
+      actorId: "usr_1",
+      capabilities: ["email"],
+    });
+
+    registry.replace(makeStubProvider("email", "email-v2"));
+    const reissued = await cp.reissue(issued.record.mapaeId, {
+      actorId: "usr_1",
+      replaceCapabilities: ["email"],
+    });
+
+    assert.equal(reissued.record.identity.agentId, issued.record.identity.agentId);
+    assert.equal(reissued.record.version, 2);
+    assert.equal(reissued.record.capabilities.email?.providerId, "email-v2");
+  });
+
+  it("supports suspend/resume and kill-switch revoke fan-out", async () => {
+    const registry = new ProviderRegistry()
+      .register(makeStubProvider("email", "stub-email"))
+      .register(makeStubProvider("wallet", "stub-wallet", { failRevoke: true }));
+
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email", "wallet"],
+    });
+
+    const suspended = await cp.suspend(issued.record.mapaeId, {
+      actorId: "usr_1",
+      reason: "maintenance",
+    });
+    assert.equal(suspended.record.status, "suspended");
+    assert.equal(suspended.record.capabilities.email?.status, "suspended");
+
+    const checkSuspended = await cp.verify(issued.token);
+    assert.deepEqual(checkSuspended, { valid: false, reason: "revoked" });
+
+    const resumed = cp.resume(issued.record.mapaeId, { actorId: "usr_1" });
+    assert.equal(resumed.record.status, "active");
+    assert.equal(resumed.record.version, 2);
+    assert.equal((await cp.verify(resumed.token)).valid, true);
+
+    const revoked = await cp.revoke(issued.record.mapaeId, {
+      actorId: "usr_1",
+      reason: "compromised",
+    });
+    assert.equal(revoked.record.status, "revoked");
+    assert.equal(revoked.record.capabilities.email?.status, "revoked");
+    assert.equal(revoked.record.capabilities.wallet?.status, "failed");
+
+    await assert.rejects(
+      () => cp.reissue(issued.record.mapaeId, { actorId: "usr_1" }),
+      InvalidTransitionError,
+    );
+  });
+});
