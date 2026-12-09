@@ -118,7 +118,11 @@ export class AgentKeychain {
   /**
    * Stores a credential during initial capability provisioning before the Mapae record is finalized.
    */
-  async storeProvisionedCredential(mapaeId: string, service: string, secret: string): Promise<void> {
+  async storeProvisionedCredential(
+    mapaeId: string,
+    service: string,
+    secret: string,
+  ): Promise<void> {
     const record = this.controlPlane.getMapae(mapaeId);
     if (record && (record.status === "suspended" || record.status === "revoked")) {
       throw new Error(`Mapae ${mapaeId} cannot accept credentials (status=${record.status})`);

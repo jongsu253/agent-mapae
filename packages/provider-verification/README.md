@@ -9,6 +9,6 @@ Organization verification adapters for **agent-mapae** ([root README](../../READ
 
 ## Supported Plugins
 
-| Plugin | Summary | Docs |
-|---|---|---|
+| Plugin    | Summary                                             | Docs                                               |
+| --------- | --------------------------------------------------- | -------------------------------------------------- |
 | `dns-txt` | Node.js `node:dns/promises` TXT record verification | [plugins/dns-txt](./src/plugins/dns-txt/README.md) |

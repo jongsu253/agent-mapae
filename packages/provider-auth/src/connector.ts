@@ -44,7 +44,11 @@ export function createServiceAuthProvider(
     async provision(context: ProvisionContext): Promise<CapabilityBinding> {
       const result = await connector.connect(context);
       if (result.secret && keychain) {
-        await keychain.storeProvisionedCredential(context.mapaeId, connector.service, result.secret);
+        await keychain.storeProvisionedCredential(
+          context.mapaeId,
+          connector.service,
+          result.secret,
+        );
       }
 
       return {
@@ -85,7 +89,9 @@ export function createServiceAuthProvider(
     },
 
     async getStatus(mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBindingStatus> {
-      const secret = keychain ? await keychain.getCredential(mapaeId, connector.service) : undefined;
+      const secret = keychain
+        ? await keychain.getCredential(mapaeId, connector.service)
+        : undefined;
       return connector.verify(binding, secret);
     },
   };

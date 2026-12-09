@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-import {
-  MapaeControlPlane,
-  verifyMapaeToken,
-  type JwksDocument,
-} from "@agent-mapae/core";
+import { MapaeControlPlane, verifyMapaeToken, type JwksDocument } from "@agent-mapae/core";
 import { AgentKeychain, generateTotp } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
@@ -18,6 +14,12 @@ if (args.includes("--help") || args.includes("-h")) {
   console.error("Usage: agent-mapae-mcp [--demo]");
   console.error("  --demo   Start with an in-memory demo agent Mapae and sample TOTP seed");
   process.exit(0);
+}
+
+function decodeClaims(t: string): Record<string, unknown> {
+  const parts = t.split(".");
+  if (parts.length !== 3) throw new Error("Invalid MAPAE_TOKEN format");
+  return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
 const isDemo = args.includes("--demo") || !process.env.MAPAE_TOKEN;
@@ -59,15 +61,6 @@ async function buildHolder(): Promise<HolderContext> {
     (process.env.MAPAE_SERVER_URL
       ? `${process.env.MAPAE_SERVER_URL.replace(/\/+$/, "")}/.well-known/jwks.json`
       : undefined);
-
-  const decodeClaims = (t: string): Record<string, unknown> => {
-    const parts = t.split(".");
-    if (parts.length !== 3) throw new Error("Invalid MAPAE_TOKEN format");
-    return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<
-      string,
-      unknown
-    >;
-  };
 
   return {
     async whoami() {

@@ -44,7 +44,7 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs `pnpm build && pnpm test` across all workspace packages and **must pass with zero failures** before committing or opening a PR.
+`pnpm check` runs `oxfmt --check`, `oxlint --deny-warnings`, `pnpm build`, and `pnpm test` across all workspace packages and **must pass with zero failures** before committing or opening a PR. Run `pnpm fmt` to auto-format files.
 
 ## Contribution Conventions
 

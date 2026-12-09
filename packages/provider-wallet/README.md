@@ -10,6 +10,6 @@ Delegated payment & budget-control adapters for **agent-mapae** ([root README](.
 
 ## Supported Plugins
 
-| Plugin | Summary | Docs |
-|---|---|---|
+| Plugin           | Summary                                                 | Docs                                                             |
+| ---------------- | ------------------------------------------------------- | ---------------------------------------------------------------- |
 | `stripe-issuing` | Stripe Issuing virtual card & spending-controls adapter | [plugins/stripe-issuing](./src/plugins/stripe-issuing/README.md) |

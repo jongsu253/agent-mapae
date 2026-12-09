@@ -1,8 +1,4 @@
-import {
-  MapaeControlPlane,
-  verifyMapaeToken,
-  type SigningAlgorithm,
-} from "@agent-mapae/core";
+import { MapaeControlPlane, verifyMapaeToken, type SigningAlgorithm } from "@agent-mapae/core";
 import { createSmtpImapEmailProvider } from "@agent-mapae/provider-email";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 
@@ -113,7 +109,9 @@ export async function runDemo(options: RunDemoOptions = {}): Promise<DemoSummary
   );
 
   const auditEvents = cp.getAuditLog(issued.record.mapaeId);
-  log(`Audit trail (${auditEvents.length} events): ${auditEvents.map((e) => e.action).join(" -> ")}`);
+  log(
+    `Audit trail (${auditEvents.length} events): ${auditEvents.map((e) => e.action).join(" -> ")}`,
+  );
 
   return {
     initialAlgorithm,

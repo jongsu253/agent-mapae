@@ -7,15 +7,20 @@
     "node": ">=24"
   },
   "scripts": {
+    "lint": "oxlint --deny-warnings packages",
+    "fmt": "oxfmt packages",
+    "fmt:check": "oxfmt --check packages",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "check": "pnpm build && pnpm test",
+    "check": "pnpm fmt:check && pnpm lint && pnpm build && pnpm test",
     "demo": "pnpm --filter @agent-mapae/cli run demo",
     "demo:pqc": "pnpm --filter @agent-mapae/cli run demo -- --pqc",
     "serve": "pnpm --filter @agent-mapae/cli run serve"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0",
     "typescript": "^7.0.2"
   }
 }

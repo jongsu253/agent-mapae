@@ -215,9 +215,7 @@ export function createMapaeMcpHandler(
       const params = req.params ?? {};
       const name = typeof params.name === "string" ? params.name : "";
       const args = (
-        typeof params.arguments === "object" && params.arguments !== null
-          ? params.arguments
-          : {}
+        typeof params.arguments === "object" && params.arguments !== null ? params.arguments : {}
       ) as Record<string, unknown>;
 
       try {

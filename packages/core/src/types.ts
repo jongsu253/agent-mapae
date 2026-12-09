@@ -8,12 +8,7 @@ export type MapaeStatus =
   | "suspended"
   | "revoked";
 
-export type CapabilityBindingStatus =
-  | "pending"
-  | "active"
-  | "suspended"
-  | "failed"
-  | "revoked";
+export type CapabilityBindingStatus = "pending" | "active" | "suspended" | "failed" | "revoked";
 
 export interface Sponsor {
   readonly organizationId: string;

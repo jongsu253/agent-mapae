@@ -58,7 +58,8 @@ Place new vendor/service adapters under `packages/provider-<kind>/src/plugins/<v
 
 ```bash
 pnpm install
+pnpm fmt
 pnpm check
 ```
 
-Ensure `pnpm check` passes with zero failures before opening a pull request.
+Ensure `pnpm check` (`oxfmt --check`, `oxlint --deny-warnings`, `tsc` build, and `node --test`) passes with zero warnings or failures before opening a pull request.

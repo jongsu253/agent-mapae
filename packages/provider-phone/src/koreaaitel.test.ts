@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { MapaeControlPlane, ProviderRegistry } from "@agent-mapae/core";
 import { createKoreaAiTelPhoneProvider, type FetchLike } from "./index.js";
 
+const badRequestFetch: FetchLike = async () => new Response("bad request", { status: 400 });
+
 describe("Korea AI Tel phone provider", () => {
   it("picks an available number, suspends via PUT, and revokes idempotently", async () => {
     const calls: Array<{ method: string; url: string; body?: unknown }> = [];
@@ -29,10 +31,9 @@ describe("Korea AI Tel phone provider", () => {
         return new Response(null, { status });
       }
       if (method === "GET" && url.endsWith("/numbers/070-1234-5678")) {
-        return new Response(
-          released ? null : JSON.stringify({ number: "070-1234-5678" }),
-          { status: released ? 404 : 200 },
-        );
+        return new Response(released ? null : JSON.stringify({ number: "070-1234-5678" }), {
+          status: released ? 404 : 200,
+        });
       }
       return new Response(null, { status: 500 });
     };
@@ -74,17 +75,19 @@ describe("Korea AI Tel phone provider", () => {
     );
 
     // Idempotent second revoke on 404
-    const secondRevoke = await provider.revoke(issued.record.mapaeId, revoked.record.capabilities.phone!);
+    const secondRevoke = await provider.revoke(
+      issued.record.mapaeId,
+      revoked.record.capabilities.phone!,
+    );
     assert.equal(secondRevoke.status, "revoked");
     assert.ok(calls.some((c) => c.method === "PUT"));
   });
 
   it("uses explicit number without querying available pool and propagates errors", async () => {
-    const fetch: FetchLike = async () => new Response("bad request", { status: 400 });
     const provider = createKoreaAiTelPhoneProvider({
       apiKey: "ktel_test",
       accountId: "acc_1",
-      fetch,
+      fetch: badRequestFetch,
     });
 
     await assert.rejects(

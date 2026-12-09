@@ -9,6 +9,6 @@ Telecom & phone-number provisioning adapters for **agent-mapae** ([root README](
 
 ## Supported Plugins
 
-| Plugin | Summary | Docs |
-|---|---|---|
+| Plugin       | Summary                                                            | Docs                                                     |
+| ------------ | ------------------------------------------------------------------ | -------------------------------------------------------- |
 | `koreaaitel` | Korea AI Tel (`koreaaitel.com`) 070 / business number REST adapter | [plugins/koreaaitel](./src/plugins/koreaaitel/README.md) |

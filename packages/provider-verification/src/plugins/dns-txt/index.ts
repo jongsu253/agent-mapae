@@ -92,9 +92,7 @@ export function createDnsTxtVerificationProvider(
 
       const domain = typeof binding.metadata?.domain === "string" ? binding.metadata.domain : "";
       const orgId =
-        typeof binding.metadata?.organizationId === "string"
-          ? binding.metadata.organizationId
-          : "";
+        typeof binding.metadata?.organizationId === "string" ? binding.metadata.organizationId : "";
       if (!domain || !orgId) {
         return binding.status;
       }

@@ -12,7 +12,7 @@ This plugin provides two integration points:
 ## Required Environment Variables
 
 - `MAPAE_AUTH_PROVIDER=infisical`
-- `INFISICAL_SITE_URL` *(optional, default `https://app.infisical.com`)*
+- `INFISICAL_SITE_URL` _(optional, default `https://app.infisical.com`)_
 - `INFISICAL_ADMIN_TOKEN` — Admin/org token for provisioning Machine Identities
 - `INFISICAL_ORGANIZATION_ID` — Target Infisical organization ID
-- `INFISICAL_ROLE_ID` *(optional)* — Role assigned to newly created agent Machine Identities
+- `INFISICAL_ROLE_ID` _(optional)_ — Role assigned to newly created agent Machine Identities

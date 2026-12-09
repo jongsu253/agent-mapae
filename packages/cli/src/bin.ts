@@ -42,7 +42,8 @@ if (command === "demo") {
   }
 
   const host = readFlagValue("--host") ?? process.env.HOST ?? "127.0.0.1";
-  const issuer = readFlagValue("--issuer") ?? process.env.MAPAE_ISSUER ?? "https://mapae.example.org";
+  const issuer =
+    readFlagValue("--issuer") ?? process.env.MAPAE_ISSUER ?? "https://mapae.example.org";
   const pqc = args.includes("--pqc") || process.env.MAPAE_SIGNING_ALGORITHM === "ML-DSA-65";
   const signingAlgorithm: SigningAlgorithm = pqc ? "ML-DSA-65" : "EdDSA";
   const apiKey = process.env.MAPAE_API_KEY;

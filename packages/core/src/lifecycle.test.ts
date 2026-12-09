@@ -74,7 +74,13 @@ describe("lifecycle projections", () => {
     assert.equal(isMapaeExpired(noExpiry, nowAtExp), false);
     assert.equal(isMapaeUsable(noExpiry, nowAtExp), true);
 
-    for (const status of ["requested", "provisioning", "rotating", "suspended", "revoked"] as const) {
+    for (const status of [
+      "requested",
+      "provisioning",
+      "rotating",
+      "suspended",
+      "revoked",
+    ] as const) {
       assert.equal(isMapaeUsable(makeRecord({ status, expiresAt: future }), nowBefore), false);
     }
   });

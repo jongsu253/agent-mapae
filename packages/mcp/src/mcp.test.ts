@@ -36,11 +36,23 @@ describe("@agent-mapae/mcp Holder server", () => {
     const handle = createMapaeMcpHandler(holder);
 
     const init = await handle({ jsonrpc: "2.0", id: 1, method: "initialize" });
-    assert.equal((init?.result as { serverInfo: { name: string } }).serverInfo.name, "agent-mapae-mcp");
+    assert.ok(init?.result);
+    assert.equal(
+      (init.result as { serverInfo: { name: string } }).serverInfo.name,
+      "agent-mapae-mcp",
+    );
 
     const listed = await handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-    const toolNames = ((listed?.result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
-    assert.deepEqual(toolNames, ["mapae_whoami", "mapae_present", "mapae_verify", "mapae_get_totp"]);
+    assert.ok(listed?.result);
+    const toolNames = (listed.result as { tools: Array<{ name: string }> }).tools.map(
+      (t) => t.name,
+    );
+    assert.deepEqual(toolNames, [
+      "mapae_whoami",
+      "mapae_present",
+      "mapae_verify",
+      "mapae_get_totp",
+    ]);
     assert.equal(toolNames.includes("mapae_issue"), false);
     assert.equal(toolNames.includes("mapae_revoke"), false);
 
@@ -60,7 +72,8 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_whoami", arguments: {} },
     });
-    const whoamiText = (whoamiRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    assert.ok(whoamiRes?.result);
+    const whoamiText = (whoamiRes.result as { content: Array<{ text: string }> }).content[0].text;
     assert.equal(whoamiText.includes(rawSeed), false);
     assert.equal(JSON.parse(whoamiText).usable, true);
 
@@ -71,8 +84,9 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_present", arguments: {} },
     });
+    assert.ok(presentRes?.result);
     const presented = JSON.parse(
-      (presentRes?.result as { content: Array<{ text: string }> }).content[0].text,
+      (presentRes.result as { content: Array<{ text: string }> }).content[0].text,
     ) as { token: string };
     assert.equal(presented.token, issued.token);
 
@@ -82,8 +96,9 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_verify", arguments: { token: presented.token } },
     });
+    assert.ok(verifyRes?.result);
     assert.equal(
-      JSON.parse((verifyRes?.result as { content: Array<{ text: string }> }).content[0].text).valid,
+      JSON.parse((verifyRes.result as { content: Array<{ text: string }> }).content[0].text).valid,
       true,
     );
 
@@ -94,7 +109,8 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_get_totp", arguments: { service: "github" } },
     });
-    const totpText = (totpRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    assert.ok(totpRes?.result);
+    const totpText = (totpRes.result as { content: Array<{ text: string }> }).content[0].text;
     assert.equal(totpText.includes(rawSeed), false);
     assert.match(JSON.parse(totpText).code, /^\d{6}$/);
 
@@ -106,7 +122,8 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_present", arguments: {} },
     });
-    assert.equal((postRevokePresent?.result as { isError?: boolean }).isError, true);
+    assert.ok(postRevokePresent?.result);
+    assert.equal((postRevokePresent.result as { isError?: boolean }).isError, true);
 
     const postRevokeTotp = await handle({
       jsonrpc: "2.0",
@@ -114,7 +131,8 @@ describe("@agent-mapae/mcp Holder server", () => {
       method: "tools/call",
       params: { name: "mapae_get_totp", arguments: { service: "github" } },
     });
-    assert.equal((postRevokeTotp?.result as { isError?: boolean }).isError, true);
+    assert.ok(postRevokeTotp?.result);
+    assert.equal((postRevokeTotp.result as { isError?: boolean }).isError, true);
   });
 
   it("frames JSON-RPC lines cleanly over stdio streams", async () => {
@@ -140,7 +158,10 @@ describe("@agent-mapae/mcp Holder server", () => {
     await new Promise((r) => setTimeout(r, 20));
     server.close();
 
-    const parsed = JSON.parse(lines.join("").trim()) as { id: number; result: Record<string, unknown> };
+    const parsed = JSON.parse(lines.join("").trim()) as {
+      id: number;
+      result: Record<string, unknown>;
+    };
     assert.equal(parsed.id, 1);
     assert.deepEqual(parsed.result, {});
   });

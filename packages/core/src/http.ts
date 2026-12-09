@@ -1,8 +1,4 @@
-import {
-  verifyMapaeToken,
-  type VerifyMapaeOptions,
-  type VerifyMapaeResult,
-} from "./crypto.js";
+import { verifyMapaeToken, type VerifyMapaeOptions, type VerifyMapaeResult } from "./crypto.js";
 
 export type FetchLike = typeof globalThis.fetch;
 
@@ -12,9 +8,7 @@ export interface MapaeFetchOptions {
   readonly fetch?: FetchLike;
 }
 
-export type HeaderBag =
-  | Headers
-  | Readonly<Record<string, string | readonly string[] | undefined>>;
+export type HeaderBag = Headers | Readonly<Record<string, string | readonly string[] | undefined>>;
 
 export type VerifyMapaeRequestResult =
   | VerifyMapaeResult

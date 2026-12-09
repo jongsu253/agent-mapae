@@ -4,7 +4,12 @@ import type {
   CapabilityProvider,
   ProvisionContext,
 } from "@agent-mapae/core";
-import { readErrorDetail, resolveAgentDomain, slugifyAgentName, type FetchLike } from "../../utils.js";
+import {
+  readErrorDetail,
+  resolveAgentDomain,
+  slugifyAgentName,
+  type FetchLike,
+} from "../../utils.js";
 
 export interface ResendEmailProviderOptions {
   readonly apiKey: string;

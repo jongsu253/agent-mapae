@@ -7,8 +7,8 @@ Verifies organization domain ownership via standard DNS TXT records using Node.j
 ## Environment Variables
 
 - `MAPAE_VERIFICATION_PROVIDER=dns-txt`
-- `DNS_TXT_PREFIX` *(optional, default `_agent-mapae`)*
-- `DNS_TXT_KEY` *(optional, default `mapae-org`)*
+- `DNS_TXT_PREFIX` _(optional, default `_agent-mapae`)_
+- `DNS_TXT_KEY` _(optional, default `mapae-org`)_
 
 ## Expected DNS Record
 

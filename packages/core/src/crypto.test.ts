@@ -121,7 +121,11 @@ describe("Ed25519 signing and offline JWKS verification", () => {
 
 describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
   it("generates AKP JWK, signs, verifies offline, and rejects tampered signatures", async () => {
-    const pqcKey = generateSigningKeyPair("kid_pqc_1", new Date("2026-12-09T00:00:00Z"), "ML-DSA-65");
+    const pqcKey = generateSigningKeyPair(
+      "kid_pqc_1",
+      new Date("2026-12-09T00:00:00Z"),
+      "ML-DSA-65",
+    );
     assert.equal(pqcKey.alg, "ML-DSA-65");
     assert.equal(pqcKey.publicJwk.kty, "AKP");
     assert.equal(pqcKey.publicJwk.alg, "ML-DSA-65");
@@ -187,8 +191,12 @@ describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
   it("rejects wrong typ header and malformed JWK shapes", async () => {
     const key = generateSigningKeyPair("kid_1");
     const now = new Date();
-    const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "jwt", kid: "kid_1" })).toString("base64url");
-    const payload = Buffer.from(JSON.stringify(makeClaims(Math.floor(now.getTime() / 1000)))).toString("base64url");
+    const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "jwt", kid: "kid_1" })).toString(
+      "base64url",
+    );
+    const payload = Buffer.from(
+      JSON.stringify(makeClaims(Math.floor(now.getTime() / 1000))),
+    ).toString("base64url");
     const wrongTypToken = `${header}.${payload}.sig`;
     const typRes = await verifyMapaeToken(wrongTypToken, { jwks: exportJwks([key]), now });
     assert.equal(typRes.valid, false);
@@ -196,7 +204,16 @@ describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
 
     const validToken = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), key);
     const malformedJwks = {
-      keys: [{ kty: "OKP" as const, crv: "Ed25519" as const, x: "", kid: "kid_1", use: "sig" as const, alg: "EdDSA" as const }],
+      keys: [
+        {
+          kty: "OKP" as const,
+          crv: "Ed25519" as const,
+          x: "",
+          kid: "kid_1",
+          use: "sig" as const,
+          alg: "EdDSA" as const,
+        },
+      ],
     };
     const jwkRes = await verifyMapaeToken(validToken, { jwks: malformedJwks, now });
     assert.equal(jwkRes.valid, false);

@@ -55,7 +55,9 @@ function validateTotpParams(digits: number, periodSeconds: number, window?: numb
     throw new RangeError(`TOTP digits must be an integer between 6 and 8 (got ${digits})`);
   }
   if (!Number.isInteger(periodSeconds) || periodSeconds < 1 || periodSeconds > 300) {
-    throw new RangeError(`TOTP periodSeconds must be an integer between 1 and 300 (got ${periodSeconds})`);
+    throw new RangeError(
+      `TOTP periodSeconds must be an integer between 1 and 300 (got ${periodSeconds})`,
+    );
   }
   if (window !== undefined && (!Number.isInteger(window) || window < 0 || window > 10)) {
     throw new RangeError(`TOTP window must be an integer between 0 and 10 (got ${window})`);

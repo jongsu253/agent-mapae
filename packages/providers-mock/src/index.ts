@@ -136,8 +136,7 @@ export function createMockWalletProvider(options?: MockProviderOptions): Capabil
     "wallet",
     "mock-wallet",
     (ctx) => {
-      const budgetUsd =
-        typeof ctx.config?.budgetUsd === "number" ? ctx.config.budgetUsd : 100;
+      const budgetUsd = typeof ctx.config?.budgetUsd === "number" ? ctx.config.budgetUsd : 100;
       return {
         externalRef: `wallet:${ctx.identity.agentId}`,
         metadata: { budgetUsd, currency: "USD" },

@@ -67,14 +67,21 @@ describe("AgentKeychain gated by Mapae lifecycle", () => {
       capabilities: ["auth"],
     });
 
-    await keychainBound.storeTotpSeed(issued.record.mapaeId, "github", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ");
+    await keychainBound.storeTotpSeed(
+      issued.record.mapaeId,
+      "github",
+      "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+    );
     await keychainBound.storeCredential(issued.record.mapaeId, "api", "super-secret-value");
 
     const otp = await keychainBound.issueTotpCode(issued.record.mapaeId, "github", {
       timestampMs: 59_000,
     });
     assert.equal(otp.code, "287082");
-    assert.equal(await keychainBound.getCredential(issued.record.mapaeId, "api"), "super-secret-value");
+    assert.equal(
+      await keychainBound.getCredential(issued.record.mapaeId, "api"),
+      "super-secret-value",
+    );
 
     // Raw seed/secret never appears in MapaeRecord
     assert.equal(JSON.stringify(issued.record).includes("GEZDGNBVGY3TQOJQ"), false);
@@ -95,50 +102,57 @@ describe("AgentKeychain gated by Mapae lifecycle", () => {
   });
 });
 
+const mockServiceFetch: FetchLike = async (input) => {
+  const url = typeof input === "string" ? input : input.toString();
+  if (url.includes("/access_tokens")) {
+    return new Response(JSON.stringify({ token: "ghs_test", expires_at: "2026-12-10T00:00:00Z" }), {
+      status: 201,
+    });
+  }
+  if (url.includes("slack.com/api/auth.test")) {
+    return new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1", user_id: "U1" }), {
+      status: 200,
+    });
+  }
+  if (url.includes("linear.app/oauth/token")) {
+    return new Response(JSON.stringify({ access_token: "lin_test" }), { status: 200 });
+  }
+  if (url.includes("notion.com/v1/users/me")) {
+    return new Response(JSON.stringify({ id: "bot_1", name: "AgentBot" }), { status: 200 });
+  }
+  if (url.includes("oauth2.googleapis.com/token")) {
+    return new Response(JSON.stringify({ access_token: "ya29.test" }), { status: 200 });
+  }
+  if (url.includes("/v1/auth/approle/login")) {
+    return new Response(
+      JSON.stringify({ auth: { client_token: "hvs.test", lease_duration: 3600 } }),
+      { status: 200 },
+    );
+  }
+  return new Response(JSON.stringify({ ok: true }), { status: 200 });
+};
+
 describe("Developer service auth connectors", () => {
   it("connects GitHub, Slack, Linear, Notion, Google SA, and Vault without leaking tokens into metadata", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
 
-    const mockFetch: FetchLike = async (input) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url.includes("/access_tokens")) {
-        return new Response(JSON.stringify({ token: "ghs_test", expires_at: "2026-12-10T00:00:00Z" }), { status: 201 });
-      }
-      if (url.includes("slack.com/api/auth.test")) {
-        return new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1", user_id: "U1" }), { status: 200 });
-      }
-      if (url.includes("linear.app/oauth/token")) {
-        return new Response(JSON.stringify({ access_token: "lin_test" }), { status: 200 });
-      }
-      if (url.includes("notion.com/v1/users/me")) {
-        return new Response(JSON.stringify({ id: "bot_1", name: "AgentBot" }), { status: 200 });
-      }
-      if (url.includes("oauth2.googleapis.com/token")) {
-        return new Response(JSON.stringify({ access_token: "ya29.test" }), { status: 200 });
-      }
-      if (url.includes("/v1/auth/approle/login")) {
-        return new Response(JSON.stringify({ auth: { client_token: "hvs.test", lease_duration: 3600 } }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ ok: true }), { status: 200 });
-    };
-
     const connectors = [
-      createGitHubAppConnector({ appJwt: "jwt", installationId: "123", fetch: mockFetch }),
-      createSlackBotConnector({ botToken: "xoxb-test", fetch: mockFetch }),
-      createLinearAppConnector({ clientId: "cid", clientSecret: "csec", fetch: mockFetch }),
-      createNotionIntegrationConnector({ integrationToken: "ntn_test", fetch: mockFetch }),
+      createGitHubAppConnector({ appJwt: "jwt", installationId: "123", fetch: mockServiceFetch }),
+      createSlackBotConnector({ botToken: "xoxb-test", fetch: mockServiceFetch }),
+      createLinearAppConnector({ clientId: "cid", clientSecret: "csec", fetch: mockServiceFetch }),
+      createNotionIntegrationConnector({ integrationToken: "ntn_test", fetch: mockServiceFetch }),
       createGoogleServiceAccountConnector({
         clientEmail: "bot@proj.iam.gserviceaccount.com",
         privateKeyPem,
         scopes: ["https://www.googleapis.com/auth/drive.readonly"],
-        fetch: mockFetch,
+        fetch: mockServiceFetch,
       }),
       createHashiCorpVaultConnector({
         address: "https://vault.example",
         roleId: "role_1",
         secretId: "sec_1",
-        fetch: mockFetch,
+        fetch: mockServiceFetch,
       }),
     ];
 
@@ -163,7 +177,14 @@ describe("Developer service auth connectors", () => {
 
       // Secret is in vault, never in metadata
       const serialized = JSON.stringify(binding);
-      for (const secret of ["ghs_test", "xoxb-test", "lin_test", "ntn_test", "ya29.test", "hvs.test"]) {
+      for (const secret of [
+        "ghs_test",
+        "xoxb-test",
+        "lin_test",
+        "ntn_test",
+        "ya29.test",
+        "hvs.test",
+      ]) {
         assert.equal(serialized.includes(secret), false);
       }
       assert.ok(await keychain.getCredential(issued.record.mapaeId, connector.service));
@@ -245,7 +266,10 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
       if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1")) {
         return new Response(JSON.stringify({ ok: true }), { status: 200 });
       }
-      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1/client-secrets")) {
+      if (
+        method === "POST" &&
+        url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1/client-secrets")
+      ) {
         return new Response(JSON.stringify({ clientSecret: "ua_secret_xyz" }), { status: 201 });
       }
       if (method === "GET" && url.endsWith("/api/v1/identities/id_agent_1")) {
@@ -298,7 +322,10 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
       if (method === "POST" && url.endsWith("/api/v1/identities")) {
         return new Response(JSON.stringify({ identity: { id: "id_rollback_1" } }), { status: 201 });
       }
-      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_rollback_1")) {
+      if (
+        method === "POST" &&
+        url.endsWith("/api/v1/auth/universal-auth/identities/id_rollback_1")
+      ) {
         return new Response("attach error", { status: 500 });
       }
       if (method === "DELETE" && url.endsWith("/api/v1/identities/id_rollback_1")) {
@@ -335,11 +362,16 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
       if (url.endsWith("/auth.revoke")) {
         slackRemoteRevoked = true;
       }
-      return new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1" }), { status: 200 });
+      return new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1" }), {
+        status: 200,
+      });
     };
 
     const safeSlack = createSlackBotConnector({ botToken: "xoxb-shared", fetch: slackFetch });
-    await safeSlack.revoke({ kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" }, "xoxb-shared");
+    await safeSlack.revoke(
+      { kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" },
+      "xoxb-shared",
+    );
     assert.equal(slackRemoteRevoked, false);
 
     const optInSlack = createSlackBotConnector({
@@ -347,7 +379,10 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
       revokeSharedToken: true,
       fetch: slackFetch,
     });
-    await optInSlack.revoke({ kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" }, "xoxb-shared");
+    await optInSlack.revoke(
+      { kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" },
+      "xoxb-shared",
+    );
     assert.equal(slackRemoteRevoked, true);
   });
 });

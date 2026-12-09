@@ -11,14 +11,9 @@ import {
   type VerifyMapaeResult,
 } from "./crypto.js";
 import { assertTransition } from "./lifecycle.js";
-import {
-  fanOutCapabilityAction,
-  ProviderRegistry,
-  type FanOutItemResult,
-} from "./provider.js";
+import { fanOutCapabilityAction, ProviderRegistry, type FanOutItemResult } from "./provider.js";
 import type {
   AgentIdentity,
-  AuditAction,
   AuditEvent,
   CapabilityBinding,
   CapabilityKind,
@@ -94,7 +89,7 @@ export class MapaeControlPlane {
   }
 
   private getActiveSigningKey(): SigningKeyPair {
-    const active = [...this.keys].reverse().find((k) => !k.retiredAt);
+    const active = this.keys.toReversed().find((k) => !k.retiredAt);
     if (!active) {
       throw new Error("No active signing key available");
     }
@@ -386,7 +381,9 @@ export class MapaeControlPlane {
           : (mapaeId, version) => {
               const rec = this.records.get(mapaeId);
               if (!rec) return false;
-              return rec.status === "revoked" || rec.status === "suspended" || rec.version !== version;
+              return (
+                rec.status === "revoked" || rec.status === "suspended" || rec.version !== version
+              );
             },
     });
   }

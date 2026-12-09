@@ -1,5 +1,12 @@
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
+function notionHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    "Notion-Version": "2022-06-28",
+  };
+}
+
 export function createNotionIntegrationConnector(options: {
   readonly integrationToken: string;
   readonly baseUrl?: string;
@@ -8,17 +15,12 @@ export function createNotionIntegrationConnector(options: {
   const baseUrl = (options.baseUrl ?? "https://api.notion.com/v1").replace(/\/+$/, "");
   const fetchFn = options.fetch ?? globalThis.fetch;
 
-  const headers = (token: string): Record<string, string> => ({
-    Authorization: `Bearer ${token}`,
-    "Notion-Version": "2022-06-28",
-  });
-
   return {
     service: "notion",
     async connect() {
       const res = await fetchFn(`${baseUrl}/users/me`, {
         method: "GET",
-        headers: headers(options.integrationToken),
+        headers: notionHeaders(options.integrationToken),
       });
       if (!res.ok) {
         throw new Error(`Notion users/me failed: ${await readHttpError(res)}`);
@@ -37,7 +39,7 @@ export function createNotionIntegrationConnector(options: {
       if (!storedSecret) return "revoked";
       const res = await fetchFn(`${baseUrl}/users/me`, {
         method: "GET",
-        headers: headers(storedSecret),
+        headers: notionHeaders(storedSecret),
       });
       if (res.status === 401) return "revoked";
       return res.ok ? "active" : "failed";

@@ -9,8 +9,8 @@ Part of [@agent-mapae/provider-wallet](../../../README.md).
 - `MAPAE_WALLET_PROVIDER=stripe-issuing`
 - `STRIPE_SECRET_KEY` — Stripe secret key (`sk_test_...` / `sk_live_...`)
 - `STRIPE_CARDHOLDER_ID` — Pre-created Stripe Issuing cardholder ID (`ich_...`)
-- `STRIPE_CURRENCY` *(optional, default `usd`)*
-- `STRIPE_DEFAULT_LIMIT_CENTS` *(optional, default `10000`)*
+- `STRIPE_CURRENCY` _(optional, default `usd`)_
+- `STRIPE_DEFAULT_LIMIT_CENTS` _(optional, default `10000`)_
 
 ## Vendor Behavior
 

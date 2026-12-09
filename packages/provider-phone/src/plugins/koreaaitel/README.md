@@ -9,7 +9,7 @@ Part of [@agent-mapae/provider-phone](../../../README.md).
 - `MAPAE_PHONE_PROVIDER=koreaaitel`
 - `KOREAAITEL_API_KEY` — API Bearer token
 - `KOREAAITEL_ACCOUNT_ID` — Account ID
-- `KOREAAITEL_WEBHOOK_URL` *(optional)* — Voice/SMS webhook URL attached on provision
+- `KOREAAITEL_WEBHOOK_URL` _(optional)_ — Voice/SMS webhook URL attached on provision
 
 ## Vendor Behavior
 

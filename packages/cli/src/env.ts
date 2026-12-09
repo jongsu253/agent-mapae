@@ -80,8 +80,7 @@ export function loadProvidersFromEnv(
     registry.register(
       createSmtpImapEmailProvider({
         domain: env.SMTP_DOMAIN,
-        addressingMode:
-          env.SMTP_ADDRESSING_MODE === "plus-alias" ? "plus-alias" : "catch-all",
+        addressingMode: env.SMTP_ADDRESSING_MODE === "plus-alias" ? "plus-alias" : "catch-all",
         baseLocalPart: env.SMTP_BASE_LOCAL_PART,
         smtp: {
           host: env.SMTP_HOST,
@@ -102,8 +101,10 @@ export function loadProvidersFromEnv(
   if (emailChoice && emailChoice !== "mock") {
     const selected = registry.get("email", emailChoice);
     if (!selected) {
-      if (emailChoice === "resend") requireEnv(env, "RESEND_API_KEY", "MAPAE_EMAIL_PROVIDER=resend");
-      if (emailChoice === "agentmail") requireEnv(env, "AGENTMAIL_API_KEY", "MAPAE_EMAIL_PROVIDER=agentmail");
+      if (emailChoice === "resend")
+        requireEnv(env, "RESEND_API_KEY", "MAPAE_EMAIL_PROVIDER=resend");
+      if (emailChoice === "agentmail")
+        requireEnv(env, "AGENTMAIL_API_KEY", "MAPAE_EMAIL_PROVIDER=agentmail");
       if (emailChoice === "smtp-imap") {
         requireEnv(env, "SMTP_HOST", "MAPAE_EMAIL_PROVIDER=smtp-imap");
         requireEnv(env, "IMAP_HOST", "MAPAE_EMAIL_PROVIDER=smtp-imap");
@@ -219,11 +220,7 @@ export function loadProvidersFromEnv(
         createServiceAuthProvider(
           createGitHubAppConnector({
             appJwt: requireEnv(env, "GITHUB_APP_JWT", "MAPAE_AUTH_PROVIDER=github"),
-            installationId: requireEnv(
-              env,
-              "GITHUB_INSTALLATION_ID",
-              "MAPAE_AUTH_PROVIDER=github",
-            ),
+            installationId: requireEnv(env, "GITHUB_INSTALLATION_ID", "MAPAE_AUTH_PROVIDER=github"),
           }),
           options.keychain,
         ),

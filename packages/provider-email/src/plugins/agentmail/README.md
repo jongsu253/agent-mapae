@@ -8,7 +8,7 @@ Part of [@agent-mapae/provider-email](../../../README.md).
 
 - `MAPAE_EMAIL_PROVIDER=agentmail`
 - `AGENTMAIL_API_KEY` — AgentMail API key
-- `AGENTMAIL_DOMAIN` *(optional)* — Custom domain; defaults to `agents.<sponsor.domain>` when present
+- `AGENTMAIL_DOMAIN` _(optional)_ — Custom domain; defaults to `agents.<sponsor.domain>` when present
 
 ## Vendor Behavior
 

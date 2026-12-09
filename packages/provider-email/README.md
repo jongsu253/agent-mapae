@@ -9,8 +9,8 @@ Email capability adapters for **agent-mapae** ([root README](../../README.md)).
 
 ## Supported Plugins
 
-| Plugin | Summary | Docs |
-|---|---|---|
-| `resend` | Resend Inboxes REST API adapter | [plugins/resend](./src/plugins/resend/README.md) |
-| `agentmail` | AgentMail AI-native inbox REST API adapter | [plugins/agentmail](./src/plugins/agentmail/README.md) |
+| Plugin      | Summary                                                 | Docs                                                   |
+| ----------- | ------------------------------------------------------- | ------------------------------------------------------ |
+| `resend`    | Resend Inboxes REST API adapter                         | [plugins/resend](./src/plugins/resend/README.md)       |
+| `agentmail` | AgentMail AI-native inbox REST API adapter              | [plugins/agentmail](./src/plugins/agentmail/README.md) |
 | `smtp-imap` | Vendor-neutral catch-all / plus-alias SMTP+IMAP adapter | [plugins/smtp-imap](./src/plugins/smtp-imap/README.md) |

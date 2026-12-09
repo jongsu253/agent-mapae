@@ -34,7 +34,10 @@ describe("Mapae HTTP Control Plane server", () => {
         }),
       });
       assert.equal(issueRes.status, 201);
-      const issued = (await issueRes.json()) as { record: { mapaeId: string; version: number }; token: string };
+      const issued = (await issueRes.json()) as {
+        record: { mapaeId: string; version: number };
+        token: string;
+      };
 
       const getRes = await fetch(`${baseUrl}/v1/mapae/${issued.record.mapaeId}`);
       assert.equal(getRes.status, 200);
@@ -53,7 +56,10 @@ describe("Mapae HTTP Control Plane server", () => {
         body: JSON.stringify({ actorId: "usr_1" }),
       });
       assert.equal(reissueRes.status, 200);
-      assert.equal(((await reissueRes.json()) as { record: { version: number } }).record.version, 2);
+      assert.equal(
+        ((await reissueRes.json()) as { record: { version: number } }).record.version,
+        2,
+      );
 
       const suspendRes = await fetch(`${baseUrl}/v1/mapae/${issued.record.mapaeId}/suspend`, {
         method: "POST",

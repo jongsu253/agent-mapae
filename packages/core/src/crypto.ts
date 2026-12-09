@@ -188,7 +188,11 @@ export async function verifyMapaeToken(
   }
 
   if (header.typ !== "mapae+jwt") {
-    return { valid: false, reason: "malformed", detail: `Invalid typ: ${String(header.typ ?? "")}` };
+    return {
+      valid: false,
+      reason: "malformed",
+      detail: `Invalid typ: ${String(header.typ ?? "")}`,
+    };
   }
 
   if (

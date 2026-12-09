@@ -8,7 +8,7 @@ Part of [@agent-mapae/provider-email](../../../README.md).
 
 - `MAPAE_EMAIL_PROVIDER=resend`
 - `RESEND_API_KEY` — Resend API key
-- `RESEND_DOMAIN` *(optional)* — Overrides `agents.<sponsor.domain>`
+- `RESEND_DOMAIN` _(optional)_ — Overrides `agents.<sponsor.domain>`
 
 ## Vendor Behavior
 

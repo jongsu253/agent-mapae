@@ -10,12 +10,12 @@ Authentication, **AgentKeychain (2FA TOTP + SecretVault)**, and external service
 
 ## Supported Plugins
 
-| Plugin | Summary | Docs |
-|---|---|---|
+| Plugin      | Summary                                                      | Docs                                                   |
+| ----------- | ------------------------------------------------------------ | ------------------------------------------------------ |
 | `infisical` | Infisical SecretVault + per-agent Machine Identity connector | [plugins/infisical](./src/plugins/infisical/README.md) |
-| `vault` | HashiCorp Vault AppRole token connector | [plugins/vault](./src/plugins/vault/README.md) |
-| `github` | GitHub App installation access token connector | [plugins/github](./src/plugins/github/README.md) |
-| `slack` | Slack Bot (`auth.test` / `auth.revoke`) connector | [plugins/slack](./src/plugins/slack/README.md) |
-| `linear` | Linear `actor=app` OAuth connector | [plugins/linear](./src/plugins/linear/README.md) |
-| `notion` | Notion Integration bot connector | [plugins/notion](./src/plugins/notion/README.md) |
-| `google` | Google Service Account RS256 JWT connector | [plugins/google](./src/plugins/google/README.md) |
+| `vault`     | HashiCorp Vault AppRole token connector                      | [plugins/vault](./src/plugins/vault/README.md)         |
+| `github`    | GitHub App installation access token connector               | [plugins/github](./src/plugins/github/README.md)       |
+| `slack`     | Slack Bot (`auth.test` / `auth.revoke`) connector            | [plugins/slack](./src/plugins/slack/README.md)         |
+| `linear`    | Linear `actor=app` OAuth connector                           | [plugins/linear](./src/plugins/linear/README.md)       |
+| `notion`    | Notion Integration bot connector                             | [plugins/notion](./src/plugins/notion/README.md)       |
+| `google`    | Google Service Account RS256 JWT connector                   | [plugins/google](./src/plugins/google/README.md)       |

@@ -1,9 +1,5 @@
 import { readFile } from "node:fs/promises";
-import {
-  verifyMapaeToken,
-  type JwksDocument,
-  type VerifyMapaeResult,
-} from "@agent-mapae/core";
+import { verifyMapaeToken, type JwksDocument, type VerifyMapaeResult } from "@agent-mapae/core";
 import { generateTotp, parseOtpAuthUri } from "@agent-mapae/provider-auth";
 
 export interface WhoamiSummary {
@@ -37,8 +33,10 @@ export function runWhoami(token: string): WhoamiSummary {
     issuer: claims.iss,
     sponsor: claims.sponsorSnapshot,
     capabilities: claims.capabilitiesSnapshot,
-    issuedAt: typeof claims.iat === "number" ? new Date(claims.iat * 1000).toISOString() : undefined,
-    expiresAt: typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : undefined,
+    issuedAt:
+      typeof claims.iat === "number" ? new Date(claims.iat * 1000).toISOString() : undefined,
+    expiresAt:
+      typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : undefined,
   };
 }
 

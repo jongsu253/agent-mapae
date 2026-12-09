@@ -5,7 +5,8 @@ import { createStripeIssuingWalletProvider, type FetchLike } from "./index.js";
 
 describe("Stripe Issuing wallet provider", () => {
   it("creates virtual card with spending controls, suspends, cancels, and never leaks PAN/CVC", async () => {
-    const requests: Array<{ method: string; url: string; contentType?: string; body?: string }> = [];
+    const requests: Array<{ method: string; url: string; contentType?: string; body?: string }> =
+      [];
     let cardStatus = "active";
 
     const fetch: FetchLike = async (input, init) => {

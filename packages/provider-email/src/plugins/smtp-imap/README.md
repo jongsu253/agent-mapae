@@ -7,10 +7,10 @@ Standard protocol adapter for self-hosted mail servers or existing corporate SMT
 ## Required Environment Variables
 
 - `MAPAE_EMAIL_PROVIDER=smtp-imap`
-- `SMTP_HOST`, `SMTP_PORT` *(default `587`)*, `SMTP_USER` *(optional)*
-- `IMAP_HOST`, `IMAP_PORT` *(default `993`)*, `IMAP_USER` *(optional)*
-- `SMTP_DOMAIN` *(optional)* — Defaults to `agents.<sponsor.domain>`
-- `SMTP_ADDRESSING_MODE` *(optional)* — `catch-all` (default) or `plus-alias`
+- `SMTP_HOST`, `SMTP_PORT` _(default `587`)_, `SMTP_USER` _(optional)_
+- `IMAP_HOST`, `IMAP_PORT` _(default `993`)_, `IMAP_USER` _(optional)_
+- `SMTP_DOMAIN` _(optional)_ — Defaults to `agents.<sponsor.domain>`
+- `SMTP_ADDRESSING_MODE` _(optional)_ — `catch-all` (default) or `plus-alias`
 
 ## Adapter Behavior
 

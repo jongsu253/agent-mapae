@@ -40,7 +40,8 @@ export function createInfisicalSecretVault(options: InfisicalSecretVaultOptions)
     if (!data.accessToken) {
       throw new Error("Infisical Universal Auth response missing accessToken");
     }
-    const ttlSeconds = typeof data.expiresIn === "number" && data.expiresIn > 60 ? data.expiresIn - 60 : 3000;
+    const ttlSeconds =
+      typeof data.expiresIn === "number" && data.expiresIn > 60 ? data.expiresIn - 60 : 3000;
     cachedToken = data.accessToken;
     tokenExpiresAtMs = Date.now() + ttlSeconds * 1000;
     return cachedToken;
@@ -83,34 +84,28 @@ export function createInfisicalSecretVault(options: InfisicalSecretVaultOptions)
         secretPath,
         secretValue: value,
       };
-      const updateRes = await fetchFn(
-        `${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`,
-        {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
+      const updateRes = await fetchFn(`${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
         },
-      );
+        body: JSON.stringify(body),
+      });
       if (updateRes.ok) {
         return;
       }
       if (updateRes.status !== 404) {
         throw new Error(`Infisical update secret failed: ${await readHttpError(updateRes)}`);
       }
-      const createRes = await fetchFn(
-        `${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
+      const createRes = await fetchFn(`${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
         },
-      );
+        body: JSON.stringify(body),
+      });
       if (!createRes.ok) {
         throw new Error(`Infisical create secret failed: ${await readHttpError(createRes)}`);
       }
@@ -118,21 +113,18 @@ export function createInfisicalSecretVault(options: InfisicalSecretVaultOptions)
 
     async delete(key: string): Promise<void> {
       const token = await getAccessToken();
-      const res = await fetchFn(
-        `${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`,
-        {
-          method: "DELETE",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            projectId: options.projectId,
-            environment: options.environment,
-            secretPath,
-          }),
+      const res = await fetchFn(`${siteUrl}/api/v4/secrets/${encodeURIComponent(key)}`, {
+        method: "DELETE",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
         },
-      );
+        body: JSON.stringify({
+          projectId: options.projectId,
+          environment: options.environment,
+          secretPath,
+        }),
+      });
       if (!res.ok && res.status !== 404) {
         throw new Error(`Infisical delete secret failed: ${await readHttpError(res)}`);
       }
@@ -274,13 +266,10 @@ export function createInfisicalMachineIdentityConnector(
       if (!identityId) {
         return binding.status;
       }
-      const res = await fetchFn(
-        `${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`,
-        {
-          method: "GET",
-          headers: headers(),
-        },
-      );
+      const res = await fetchFn(`${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`, {
+        method: "GET",
+        headers: headers(),
+      });
       if (res.status === 404) return "revoked";
       return res.ok ? "active" : "failed";
     },
@@ -290,17 +279,12 @@ export function createInfisicalMachineIdentityConnector(
       if (!identityId) {
         return;
       }
-      const res = await fetchFn(
-        `${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`,
-        {
-          method: "DELETE",
-          headers: headers(),
-        },
-      );
+      const res = await fetchFn(`${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`, {
+        method: "DELETE",
+        headers: headers(),
+      });
       if (!res.ok && res.status !== 404) {
-        throw new Error(
-          `Infisical delete Machine Identity failed: ${await readHttpError(res)}`,
-        );
+        throw new Error(`Infisical delete Machine Identity failed: ${await readHttpError(res)}`);
       }
     },
   };

@@ -16,23 +16,23 @@ interface RecordedRequest {
   body: unknown;
 }
 
-function makeMockFetch(
-  handler: (req: RecordedRequest) => { status: number; body?: unknown },
-): { fetch: FetchLike; requests: RecordedRequest[] } {
+function makeMockFetch(handler: (req: RecordedRequest) => { status: number; body?: unknown }): {
+  fetch: FetchLike;
+  requests: RecordedRequest[];
+} {
   const requests: RecordedRequest[] = [];
   const fetch: FetchLike = async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
     const method = init?.method ?? "GET";
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    const body =
-      typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
 
     requests.push({ url, method, headers, body });
     const result = handler({ url, method, headers, body });
-    return new Response(
-      result.body !== undefined ? JSON.stringify(result.body) : null,
-      { status: result.status, headers: { "Content-Type": "application/json" } },
-    );
+    return new Response(result.body !== undefined ? JSON.stringify(result.body) : null, {
+      status: result.status,
+      headers: { "Content-Type": "application/json" },
+    });
   };
   return { fetch, requests };
 }
@@ -114,7 +114,11 @@ describe("AgentMail email provider", () => {
       if (req.method === "POST" && req.url === "https://api.agentmail.to/v0/inboxes") {
         return {
           status: 201,
-          body: { inbox_id: "zero@agents.acme.example", email: "zero@agents.acme.example", status: "active" },
+          body: {
+            inbox_id: "zero@agents.acme.example",
+            email: "zero@agents.acme.example",
+            status: "active",
+          },
         };
       }
       if (req.method === "PATCH") {
@@ -146,7 +150,10 @@ describe("AgentMail email provider", () => {
     });
 
     assert.equal(issued.record.capabilities.email?.externalRef, "zero@agents.acme.example");
-    assert.deepEqual((requests[0].body as Record<string, unknown>).client_id, issued.record.mapaeId);
+    assert.deepEqual(
+      (requests[0].body as Record<string, unknown>).client_id,
+      issued.record.mapaeId,
+    );
 
     const suspended = await cp.suspend(issued.record.mapaeId, { actorId: "usr_1" });
     assert.equal(suspended.record.capabilities.email?.status, "suspended");

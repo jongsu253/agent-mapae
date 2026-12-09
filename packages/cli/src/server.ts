@@ -98,13 +98,21 @@ function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetU
     }
   }
   if (body.capabilities !== undefined) {
-    if (!Array.isArray(body.capabilities) || body.capabilities.some((c) => !VALID_CAPABILITIES.has(c))) {
+    if (
+      !Array.isArray(body.capabilities) ||
+      body.capabilities.some((c) => !VALID_CAPABILITIES.has(c))
+    ) {
       throw new HttpError(400, "capabilities must be an array of valid capability kinds");
     }
   }
   const budget = body.capabilityConfigs?.wallet?.budgetUsd;
   if (budget !== undefined) {
-    if (typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0 || budget > maxWalletBudgetUsd) {
+    if (
+      typeof budget !== "number" ||
+      !Number.isFinite(budget) ||
+      budget <= 0 ||
+      budget > maxWalletBudgetUsd
+    ) {
       throw new HttpError(400, `wallet.budgetUsd must be between 0 and ${maxWalletBudgetUsd}`);
     }
   }
@@ -152,10 +160,11 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/v1/verify") {
-        const body = await readJsonBody<{ token?: string; expectedIssuer?: string; checkRevocation?: boolean }>(
-          req,
-          maxBodyBytes,
-        );
+        const body = await readJsonBody<{
+          token?: string;
+          expectedIssuer?: string;
+          checkRevocation?: boolean;
+        }>(req, maxBodyBytes);
         if (!body.token) {
           throw new HttpError(400, "Missing required field: token");
         }
@@ -186,7 +195,9 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         return;
       }
 
-      const idMatch = pathname.match(/^\/v1\/mapae\/([^/]+)(?:\/(reissue|suspend|resume|revoke))?$/);
+      const idMatch = pathname.match(
+        /^\/v1\/mapae\/([^/]+)(?:\/(reissue|suspend|resume|revoke))?$/,
+      );
       if (idMatch) {
         const mapaeId = decodeURIComponent(idMatch[1]);
         const action = idMatch[2];
