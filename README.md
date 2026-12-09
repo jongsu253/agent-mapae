@@ -15,22 +15,45 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 
 1. **Control Plane (Source of Truth)**: Agent identity root, sponsor/organization binding, lifecycle state machine, signed Mapae tokens (`EdDSA` default, opt-in post-quantum `ML-DSA-65` via Node 24+), offline JWKS verification, and audit log.
 2. **Pluggable Capability Providers**: Swappable external-vendor or self-hosted adapters behind `CapabilityProvider` (`provision`, `suspend`, `revoke`, `getStatus`).
+3. **Agent Keychain (2FA & Secrets)**: Secrets and RFC 6238 TOTP 2FA seeds stay inside `AgentKeychain` (`SecretVault`), gated by `isMapaeUsable(record)` and wiped automatically on kill-switch revocation.
 
 ## Workspace Layout
 
 - [`packages/core`](packages/core) (`@agent-mapae/core`): Domain types, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, provider registry, and `MapaeControlPlane`.
 - [`packages/providers-mock`](packages/providers-mock) (`@agent-mapae/providers-mock`): Zero-config in-memory capability providers and end-to-end lifecycle tests.
 - [`packages/provider-email`](packages/provider-email) (`@agent-mapae/provider-email`): Reference email adapters for **Resend**, **AgentMail**, and **SMTP+IMAP** with portable custom-domain addressing.
-- [`packages/cli`](packages/cli) (`@agent-mapae/cli`): Zero-config 3-minute quickstart demo (`issue -> verify -> swap provider & reissue -> rotate key -> revoke`).
+- [`packages/provider-verification`](packages/provider-verification) (`@agent-mapae/provider-verification`): **DNS TXT** organization domain verification (`_agent-mapae.<domain>`).
+- [`packages/provider-phone`](packages/provider-phone) (`@agent-mapae/provider-phone`): **Korea AI Tel** (`koreaaitel.com`) phone number provisioning adapter.
+- [`packages/provider-wallet`](packages/provider-wallet) (`@agent-mapae/provider-wallet`): **Stripe Issuing** virtual card & spending-controls wallet adapter.
+- [`packages/provider-auth`](packages/provider-auth) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service connectors (**GitHub App**, **Slack Bot**, **Linear App**, **Notion**, **Google Service Account**, **HashiCorp Vault**).
+- [`packages/cli`](packages/cli) (`@agent-mapae/cli`): Zero-config 3-minute quickstart demo and HTTP Control Plane server.
 
-## Quickstart Demo (Node >= 24)
+## Quickstart Demo & Server (Node >= 24)
 
 ```bash
 pnpm install
 pnpm check
 pnpm demo
 pnpm demo:pqc
+pnpm serve
 ```
+
+## Docker / Container Usage
+
+Run the Control Plane HTTP server (`GET /health`, `GET /.well-known/jwks.json`, `POST /v1/mapae`, `POST /v1/verify`, lifecycle endpoints, `GET /v1/audit`):
+
+```bash
+docker compose up --build
+```
+
+Or build directly:
+
+```bash
+docker build -t agent-mapae:local .
+docker run -p 3700:3700 agent-mapae:local
+```
+
+Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
 
 ## Quick Example
 

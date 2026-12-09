@@ -30,7 +30,11 @@ Inspired by the Joseon-era *Mapae* medallion, an agent receives a single verifia
 - `packages/core` (`@agent-mapae/core`) — Domain model, lifecycle state machine, `EdDSA` / `ML-DSA-65` signing & JWKS verification, `CapabilityProvider` registry, and `MapaeControlPlane`.
 - `packages/providers-mock` (`@agent-mapae/providers-mock`) — Zero-config in-memory capability providers and end-to-end lifecycle tests.
 - `packages/provider-email` (`@agent-mapae/provider-email`) — Reference email adapters (`Resend`, `AgentMail`, `SMTP+IMAP`).
-- `packages/cli` (`@agent-mapae/cli`) — Zero-config quickstart demo (`pnpm demo`, `pnpm demo:pqc`).
+- `packages/provider-verification` (`@agent-mapae/provider-verification`) — DNS TXT organization domain verification adapter.
+- `packages/provider-phone` (`@agent-mapae/provider-phone`) — Korea AI Tel (`koreaaitel.com`) phone provisioning adapter.
+- `packages/provider-wallet` (`@agent-mapae/provider-wallet`) — Stripe Issuing virtual card & spending-controls wallet adapter.
+- `packages/provider-auth` (`@agent-mapae/provider-auth`) — `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service connectors (`GitHub`, `Slack`, `Linear`, `Notion`, `Google`, `HashiCorp Vault`).
+- `packages/cli` (`@agent-mapae/cli`) — Zero-config quickstart demo (`pnpm demo`, `pnpm demo:pqc`) and HTTP Control Plane server (`pnpm serve`).
 
 ## Commands & Completion Gate
 
