@@ -175,6 +175,12 @@ importers:
 
   packages/core: {}
 
+  packages/providers-mock:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@types/node@26.6.11':
