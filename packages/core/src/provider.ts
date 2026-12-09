@@ -22,31 +22,51 @@ export interface CapabilityProvider {
 }
 
 export class ProviderRegistry {
-  private readonly providers = new Map<CapabilityKind, CapabilityProvider>();
+  private readonly byId = new Map<string, CapabilityProvider>();
+  private readonly defaults = new Map<CapabilityKind, string>();
 
-  register(provider: CapabilityProvider): this {
-    if (this.providers.has(provider.kind)) {
-      throw new Error(`Provider already registered for capability: ${provider.kind}`);
+  private static key(kind: CapabilityKind, providerId: string): string {
+    return `${kind}:${providerId}`;
+  }
+
+  register(provider: CapabilityProvider, options?: { readonly setDefault?: boolean }): this {
+    const key = ProviderRegistry.key(provider.kind, provider.providerId);
+    if (this.byId.has(key)) {
+      throw new Error(`Provider already registered: ${key}`);
     }
-    this.providers.set(provider.kind, provider);
+    this.byId.set(key, provider);
+    if (!this.defaults.has(provider.kind) || options?.setDefault === true) {
+      this.defaults.set(provider.kind, provider.providerId);
+    }
     return this;
   }
 
+  /**
+   * Registers or updates a provider and makes it the default for its capability kind,
+   * while retaining any previously registered providers for zero-downtime coexistence.
+   */
   replace(provider: CapabilityProvider): this {
-    this.providers.set(provider.kind, provider);
+    const key = ProviderRegistry.key(provider.kind, provider.providerId);
+    this.byId.set(key, provider);
+    this.defaults.set(provider.kind, provider.providerId);
     return this;
   }
 
-  get(kind: CapabilityKind): CapabilityProvider | undefined {
-    return this.providers.get(kind);
+  get(kind: CapabilityKind, providerId?: string): CapabilityProvider | undefined {
+    if (providerId) {
+      return this.byId.get(ProviderRegistry.key(kind, providerId));
+    }
+    const defaultId = this.defaults.get(kind);
+    return defaultId ? this.byId.get(ProviderRegistry.key(kind, defaultId)) : undefined;
   }
 
-  has(kind: CapabilityKind): boolean {
-    return this.providers.has(kind);
+  has(kind: CapabilityKind, providerId?: string): boolean {
+    return this.get(kind, providerId) !== undefined;
   }
 
-  list(): readonly CapabilityProvider[] {
-    return [...this.providers.values()];
+  list(kind?: CapabilityKind): readonly CapabilityProvider[] {
+    const all = [...this.byId.values()];
+    return kind ? all.filter((p) => p.kind === kind) : all;
   }
 }
 
@@ -83,7 +103,7 @@ export async function fanOutCapabilityAction(
     entries
       .filter((entry): entry is [CapabilityKind, CapabilityBinding] => entry[1] !== undefined)
       .map(async ([kind, binding]): Promise<FanOutItemResult> => {
-        const provider = registry.get(kind);
+        const provider = registry.get(kind, binding.providerId) ?? registry.get(kind);
         if (!provider) {
           const error = `No provider registered for ${kind}`;
           return {

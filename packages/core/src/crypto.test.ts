@@ -69,7 +69,7 @@ describe("Ed25519 signing and offline JWKS verification", () => {
     const tamperedRes = await verifyMapaeToken(`${h}.${tamperedPayload}.${s}`, { jwks, now });
     assert.deepEqual(tamperedRes, { valid: false, reason: "invalid_signature" });
 
-    const flippedSig = `${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`;
+    const flippedSig = `${s.startsWith("A") ? "B" : "A"}${s.slice(1)}`;
     const badSigRes = await verifyMapaeToken(`${h}.${p}.${flippedSig}`, { jwks, now });
     assert.deepEqual(badSigRes, { valid: false, reason: "invalid_signature" });
   });
@@ -141,7 +141,7 @@ describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
     }
 
     const [h, p, s] = token.split(".");
-    const flippedSig = `${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`;
+    const flippedSig = `${s.startsWith("A") ? "B" : "A"}${s.slice(1)}`;
     const tampered = await verifyMapaeToken(`${h}.${p}.${flippedSig}`, { jwks, now });
     assert.deepEqual(tampered, { valid: false, reason: "invalid_signature" });
   });

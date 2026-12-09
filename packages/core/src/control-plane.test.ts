@@ -130,4 +130,39 @@ describe("MapaeControlPlane", () => {
       InvalidTransitionError,
     );
   });
+
+  it("routes revoke to the original providerId during zero-downtime multi-provider coexistence", async () => {
+    const revokedBy: string[] = [];
+    const makeTrackedProvider = (providerId: string): CapabilityProvider => ({
+      ...makeStubProvider("email", providerId),
+      async revoke(_mapaeId, binding) {
+        revokedBy.push(providerId);
+        return { ...binding, status: "revoked", updatedAt: new Date().toISOString() };
+      },
+    });
+
+    const registry = new ProviderRegistry().register(makeTrackedProvider("email-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+
+    const agentA = await cp.issue({
+      name: "AgentA",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email"],
+    });
+    assert.equal(agentA.record.capabilities.email?.providerId, "email-v1");
+
+    registry.register(makeTrackedProvider("email-v2"), { setDefault: true });
+    const agentB = await cp.issue({
+      name: "AgentB",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email"],
+    });
+    assert.equal(agentB.record.capabilities.email?.providerId, "email-v2");
+
+    await cp.revoke(agentA.record.mapaeId, { actorId: "usr_1" });
+    await cp.revoke(agentB.record.mapaeId, { actorId: "usr_1" });
+    assert.deepEqual(revokedBy, ["email-v1", "email-v2"]);
+  });
 });
