@@ -4,29 +4,26 @@ import type {
   CapabilityProvider,
   ProvisionContext,
 } from "@agent-mapae/core";
-import { readErrorDetail, resolveAgentDomain, slugifyAgentName, type FetchLike } from "./utils.js";
+import { readErrorDetail, slugifyAgentName, type FetchLike } from "../../utils.js";
 
-export interface ResendEmailProviderOptions {
+export interface AgentMailProviderOptions {
   readonly apiKey: string;
   readonly domain?: string;
   readonly baseUrl?: string;
-  readonly forwarding?: boolean;
   readonly providerId?: string;
   readonly fetch?: FetchLike;
 }
 
-const DEFAULT_BASE_URL = "https://api.resend.com";
-const USER_AGENT = "agent-mapae/0.0.1";
+const DEFAULT_BASE_URL = "https://api.agentmail.to/v0";
 
-export function createResendEmailProvider(options: ResendEmailProviderOptions): CapabilityProvider {
-  const providerId = options.providerId ?? "resend";
+export function createAgentMailProvider(options: AgentMailProviderOptions): CapabilityProvider {
+  const providerId = options.providerId ?? "agentmail";
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
   const fetchFn = options.fetch ?? globalThis.fetch;
 
   const headers = (): Record<string, string> => ({
     Authorization: `Bearer ${options.apiKey}`,
     "Content-Type": "application/json",
-    "User-Agent": USER_AGENT,
   });
 
   return {
@@ -34,20 +31,25 @@ export function createResendEmailProvider(options: ResendEmailProviderOptions): 
     providerId,
 
     async provision(context: ProvisionContext): Promise<CapabilityBinding> {
-      const domain = resolveAgentDomain(options.domain, context.identity.sponsor.domain);
+      const domain =
+        options.domain ??
+        (context.identity.sponsor.domain ? `agents.${context.identity.sponsor.domain}` : undefined);
       const username =
         typeof context.config?.username === "string" && context.config.username.length > 0
           ? context.config.username
           : slugifyAgentName(context.identity.name);
-      const emailAddress = `${username}@${domain}`;
 
       const body: Record<string, unknown> = {
-        email_address: emailAddress,
-        name: context.identity.name,
-        from_name: context.identity.name,
+        username,
+        display_name: context.identity.name,
+        client_id: context.mapaeId,
+        metadata: {
+          agentId: context.identity.agentId,
+          mapaeId: context.mapaeId,
+        },
       };
-      if (options.forwarding !== undefined) {
-        body.forwarding = options.forwarding;
+      if (domain) {
+        body.domain = domain;
       }
 
       const res = await fetchFn(`${baseUrl}/inboxes`, {
@@ -57,45 +59,60 @@ export function createResendEmailProvider(options: ResendEmailProviderOptions): 
       });
 
       if (!res.ok) {
-        throw new Error(`Resend provision failed: ${await readErrorDetail(res)}`);
+        throw new Error(`AgentMail provision failed: ${await readErrorDetail(res)}`);
       }
 
-      const data = (await res.json()) as { id?: string };
-      if (!data.id) {
-        throw new Error("Resend provision response missing inbox id");
+      const data = (await res.json()) as {
+        inbox_id?: string;
+        email?: string;
+        status?: string;
+      };
+      if (!data.inbox_id) {
+        throw new Error("AgentMail provision response missing inbox_id");
       }
 
+      const address = data.email ?? data.inbox_id;
       return {
         kind: "email",
         providerId,
-        externalRef: emailAddress,
-        status: "active",
+        externalRef: address,
+        status: data.status === "deactivated" ? "suspended" : "active",
         updatedAt: new Date().toISOString(),
         metadata: {
-          inboxId: data.id,
-          address: emailAddress,
-          domain,
+          inboxId: data.inbox_id,
+          address,
+          ...(domain ? { domain } : {}),
         },
       };
     },
 
     async suspend(_mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBinding> {
-      // Resend Inboxes API has no native deactivate endpoint; suspension is enforced at the control plane gate.
+      const inboxId = String(binding.metadata?.inboxId ?? binding.externalRef ?? "");
+      if (!inboxId) {
+        throw new Error("AgentMail suspend requires inboxId or externalRef");
+      }
+
+      const res = await fetchFn(`${baseUrl}/inboxes/${encodeURIComponent(inboxId)}`, {
+        method: "PATCH",
+        headers: headers(),
+        body: JSON.stringify({ status: "deactivated" }),
+      });
+
+      if (!res.ok) {
+        throw new Error(`AgentMail suspend failed: ${await readErrorDetail(res)}`);
+      }
+
       return {
         ...binding,
         status: "suspended",
         updatedAt: new Date().toISOString(),
-        metadata: {
-          ...binding.metadata,
-          suspendStrategy: "control-plane-gate",
-        },
       };
     },
 
     async revoke(_mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBinding> {
       const inboxId = String(binding.metadata?.inboxId ?? binding.externalRef ?? "");
       if (!inboxId) {
-        throw new Error("Resend revoke requires inboxId or externalRef");
+        throw new Error("AgentMail revoke requires inboxId or externalRef");
       }
 
       const res = await fetchFn(`${baseUrl}/inboxes/${encodeURIComponent(inboxId)}`, {
@@ -104,7 +121,7 @@ export function createResendEmailProvider(options: ResendEmailProviderOptions): 
       });
 
       if (!res.ok && res.status !== 404) {
-        throw new Error(`Resend revoke failed: ${await readErrorDetail(res)}`);
+        throw new Error(`AgentMail revoke failed: ${await readErrorDetail(res)}`);
       }
 
       return {
@@ -128,14 +145,15 @@ export function createResendEmailProvider(options: ResendEmailProviderOptions): 
         headers: headers(),
       });
 
-      if (res.status === 404) {
+      if (res.status === 404 || res.status === 409) {
         return "revoked";
       }
       if (!res.ok) {
-        throw new Error(`Resend status check failed: ${await readErrorDetail(res)}`);
+        throw new Error(`AgentMail status check failed: ${await readErrorDetail(res)}`);
       }
 
-      return binding.status === "suspended" ? "suspended" : "active";
+      const data = (await res.json()) as { status?: string };
+      return data.status === "deactivated" ? "suspended" : "active";
     },
   };
 }

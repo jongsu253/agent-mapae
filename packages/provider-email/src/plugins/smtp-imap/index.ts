@@ -4,7 +4,7 @@ import type {
   CapabilityProvider,
   ProvisionContext,
 } from "@agent-mapae/core";
-import { resolveAgentDomain, slugifyAgentName } from "./utils.js";
+import { resolveAgentDomain, slugifyAgentName } from "../../utils.js";
 
 export interface AliasRouteRecord {
   readonly address: string;

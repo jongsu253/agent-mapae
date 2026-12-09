@@ -8,6 +8,8 @@ import {
   createGitHubAppConnector,
   createGoogleServiceAccountConnector,
   createHashiCorpVaultConnector,
+  createInfisicalMachineIdentityConnector,
+  createInfisicalSecretVault,
   createKeychainAuthProvider,
   createLinearAppConnector,
   createNotionIntegrationConnector,
@@ -162,5 +164,118 @@ describe("Developer service auth connectors", () => {
       assert.equal(revoked.record.capabilities.auth?.status, "revoked");
       assert.equal(vault.get(`cred:${issued.record.mapaeId}:${connector.service}`), undefined);
     }
+  });
+});
+
+describe("Infisical SecretVault and Machine Identity plugin", () => {
+  it("stores, reads, lists, and deletes secrets via Universal Auth", async () => {
+    const store = new Map<string, string>();
+    const fetch: FetchLike = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/login")) {
+        return new Response(JSON.stringify({ accessToken: "inf_tok_1" }), { status: 200 });
+      }
+      if (url.includes("/api/v4/secrets/")) {
+        const key = decodeURIComponent(url.split("/api/v4/secrets/")[1].split("?")[0]);
+        if (method === "GET") {
+          const val = store.get(key);
+          return val !== undefined
+            ? new Response(JSON.stringify({ secret: { secretValue: val } }), { status: 200 })
+            : new Response(null, { status: 404 });
+        }
+        if (method === "PATCH") {
+          if (!store.has(key)) return new Response(null, { status: 404 });
+          const body = JSON.parse(String(init?.body)) as { secretValue: string };
+          store.set(key, body.secretValue);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (method === "POST") {
+          const body = JSON.parse(String(init?.body)) as { secretValue: string };
+          store.set(key, body.secretValue);
+          return new Response(JSON.stringify({ ok: true }), { status: 201 });
+        }
+        if (method === "DELETE") {
+          store.delete(key);
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+      }
+      if (method === "GET" && url.includes("/api/v4/secrets?")) {
+        return new Response(
+          JSON.stringify({ secrets: [...store.keys()].map((secretKey) => ({ secretKey })) }),
+          { status: 200 },
+        );
+      }
+      return new Response(null, { status: 500 });
+    };
+
+    const vault = createInfisicalSecretVault({
+      clientId: "cid_1",
+      clientSecret: "csec_1",
+      projectId: "proj_1",
+      environment: "dev",
+      fetch,
+    });
+
+    await vault.set("totp:m1:github", "seed1");
+    assert.equal(await vault.get("totp:m1:github"), "seed1");
+    assert.deepEqual(await vault.listPrefix("totp:m1:"), ["totp:m1:github"]);
+    await vault.delete("totp:m1:github");
+    assert.equal(await vault.get("totp:m1:github"), undefined);
+  });
+
+  it("provisions and revokes a per-agent Infisical Machine Identity without leaking clientSecret", async () => {
+    let deleted = false;
+    const fetch: FetchLike = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+
+      if (method === "POST" && url.endsWith("/api/v1/identities")) {
+        return new Response(JSON.stringify({ identity: { id: "id_agent_1" } }), { status: 201 });
+      }
+      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1/client-secrets")) {
+        return new Response(JSON.stringify({ clientSecret: "ua_secret_xyz" }), { status: 201 });
+      }
+      if (method === "GET" && url.endsWith("/api/v1/identities/id_agent_1")) {
+        return new Response(null, { status: deleted ? 404 : 200 });
+      }
+      if (method === "DELETE" && url.endsWith("/api/v1/identities/id_agent_1")) {
+        deleted = true;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 500 });
+    };
+
+    const vault = new InMemorySecretVault();
+    const registry = new ProviderRegistry();
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const keychain = new AgentKeychain(cp, vault);
+    const provider = createServiceAuthProvider(
+      createInfisicalMachineIdentityConnector({
+        adminToken: "adm_tok",
+        organizationId: "org_1",
+        fetch,
+      }),
+      keychain,
+    );
+    registry.register(provider);
+
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["auth"],
+    });
+
+    const binding = issued.record.capabilities.auth!;
+    assert.equal(binding.externalRef, "infisical:identity:id_agent_1");
+    assert.equal(JSON.stringify(binding).includes("ua_secret_xyz"), false);
+    assert.equal(await keychain.getCredential(issued.record.mapaeId, "infisical"), "ua_secret_xyz");
+    assert.equal(await provider.getStatus(issued.record.mapaeId, binding), "active");
+
+    await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
+    assert.equal(deleted, true);
+    assert.equal(vault.get(`cred:${issued.record.mapaeId}:infisical`), undefined);
   });
 });
