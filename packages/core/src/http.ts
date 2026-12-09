@@ -5,6 +5,7 @@ export type FetchLike = typeof globalThis.fetch;
 export interface MapaeFetchOptions {
   readonly getToken: () => string | Promise<string>;
   readonly scheme?: string;
+  readonly allowedOrigins?: readonly string[];
   readonly fetch?: FetchLike;
 }
 
@@ -22,8 +23,22 @@ export function createMapaeFetch(options: MapaeFetchOptions): FetchLike {
   const fetchFn = options.fetch ?? globalThis.fetch;
 
   return async (input, init) => {
+    if (options.allowedOrigins) {
+      const rawUrl =
+        input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+      const parsed = new URL(rawUrl);
+      if (!options.allowedOrigins.includes(parsed.origin)) {
+        throw new Error(`Refusing to send Mapae token to disallowed origin: ${parsed.origin}`);
+      }
+    }
+
     const token = await options.getToken();
-    const headers = new Headers(init?.headers);
+    const headers = new Headers(input instanceof Request ? input.headers : undefined);
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers.set(key, value);
+      });
+    }
     headers.set("Authorization", `${scheme} ${token}`);
     return fetchFn(input, { ...init, headers });
   };

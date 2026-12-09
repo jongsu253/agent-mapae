@@ -83,39 +83,63 @@ function isAuthorized(req: IncomingMessage, expectedApiKey: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function validateTtlSeconds(ttlSeconds: unknown): void {
+  if (ttlSeconds === undefined) return;
+  if (
+    typeof ttlSeconds !== "number" ||
+    !Number.isInteger(ttlSeconds) ||
+    ttlSeconds <= 0 ||
+    ttlSeconds > 31_536_000
+  ) {
+    throw new HttpError(400, "ttlSeconds must be an integer between 1 and 31536000");
+  }
+}
+
+function validateCapabilityList(capabilities: unknown, fieldName: string): void {
+  if (capabilities === undefined) return;
+  if (
+    !Array.isArray(capabilities) ||
+    capabilities.some((c) => !VALID_CAPABILITIES.has(c as CapabilityKind))
+  ) {
+    throw new HttpError(400, `${fieldName} must be an array of valid capability kinds`);
+  }
+}
+
+function validateWalletBudget(
+  capabilityConfigs: IssueMapaeRequest["capabilityConfigs"],
+  maxWalletBudgetUsd: number,
+): void {
+  const budget = capabilityConfigs?.wallet?.budgetUsd;
+  if (budget === undefined) return;
+  if (
+    typeof budget !== "number" ||
+    !Number.isFinite(budget) ||
+    budget <= 0 ||
+    budget > maxWalletBudgetUsd
+  ) {
+    throw new HttpError(400, `wallet.budgetUsd must be between 0 and ${maxWalletBudgetUsd}`);
+  }
+}
+
 function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetUsd: number): void {
   if (!body.name || !body.sponsor || !body.actorId) {
     throw new HttpError(400, "Missing required fields: name, sponsor, actorId");
   }
-  if (body.ttlSeconds !== undefined) {
-    if (
-      typeof body.ttlSeconds !== "number" ||
-      !Number.isInteger(body.ttlSeconds) ||
-      body.ttlSeconds <= 0 ||
-      body.ttlSeconds > 31_536_000
-    ) {
-      throw new HttpError(400, "ttlSeconds must be an integer between 1 and 31536000");
-    }
+  validateTtlSeconds(body.ttlSeconds);
+  validateCapabilityList(body.capabilities, "capabilities");
+  validateWalletBudget(body.capabilityConfigs, maxWalletBudgetUsd);
+}
+
+function validateReissueRequest(
+  body: Partial<ReissueMapaeOptions>,
+  maxWalletBudgetUsd: number,
+): void {
+  if (!body.actorId) {
+    throw new HttpError(400, "Missing required field: actorId");
   }
-  if (body.capabilities !== undefined) {
-    if (
-      !Array.isArray(body.capabilities) ||
-      body.capabilities.some((c) => !VALID_CAPABILITIES.has(c))
-    ) {
-      throw new HttpError(400, "capabilities must be an array of valid capability kinds");
-    }
-  }
-  const budget = body.capabilityConfigs?.wallet?.budgetUsd;
-  if (budget !== undefined) {
-    if (
-      typeof budget !== "number" ||
-      !Number.isFinite(budget) ||
-      budget <= 0 ||
-      budget > maxWalletBudgetUsd
-    ) {
-      throw new HttpError(400, `wallet.budgetUsd must be between 0 and ${maxWalletBudgetUsd}`);
-    }
-  }
+  validateTtlSeconds(body.ttlSeconds);
+  validateCapabilityList(body.replaceCapabilities, "replaceCapabilities");
+  validateWalletBudget(body.capabilityConfigs, maxWalletBudgetUsd);
 }
 
 export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
@@ -213,9 +237,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
 
         if (method === "POST" && action === "reissue") {
           const body = await readJsonBody<Partial<ReissueMapaeOptions>>(req, maxBodyBytes);
-          if (!body.actorId) {
-            throw new HttpError(400, "Missing required field: actorId");
-          }
+          validateReissueRequest(body, maxWalletBudgetUsd);
           const result = await controlPlane.reissue(mapaeId, body as ReissueMapaeOptions);
           sendJson(res, 200, result);
           return;

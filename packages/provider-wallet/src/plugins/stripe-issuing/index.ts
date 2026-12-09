@@ -63,6 +63,9 @@ export function createStripeIssuingWalletProvider(
         typeof context.config?.budgetUsd === "number"
           ? Math.round(context.config.budgetUsd * 100)
           : defaultLimitCents;
+      if (!Number.isFinite(limitCents) || limitCents <= 0) {
+        throw new Error("Stripe Issuing spending limit must be a positive integer");
+      }
       const interval =
         typeof context.config?.interval === "string"
           ? (context.config.interval as SpendingInterval)

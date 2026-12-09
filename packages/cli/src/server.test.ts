@@ -178,6 +178,32 @@ describe("Mapae HTTP Control Plane server", () => {
         }),
       });
       assert.equal(okIssue.status, 201);
+      const issued = (await okIssue.json()) as { record: { mapaeId: string } };
+
+      // Reissue validates ttlSeconds, replaceCapabilities, and wallet.budgetUsd
+      const badReissueTtl = await fetch(`${baseUrl}/v1/mapae/${issued.record.mapaeId}/reissue`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ actorId: "usr_1", ttlSeconds: 0 }),
+      });
+      assert.equal(badReissueTtl.status, 400);
+
+      const badReissueCaps = await fetch(`${baseUrl}/v1/mapae/${issued.record.mapaeId}/reissue`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ actorId: "usr_1", replaceCapabilities: ["invalid-cap"] }),
+      });
+      assert.equal(badReissueCaps.status, 400);
+
+      const badReissueBudget = await fetch(`${baseUrl}/v1/mapae/${issued.record.mapaeId}/reissue`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          actorId: "usr_1",
+          capabilityConfigs: { wallet: { budgetUsd: 9999 } },
+        }),
+      });
+      assert.equal(badReissueBudget.status, 400);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

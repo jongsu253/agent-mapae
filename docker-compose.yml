@@ -9,4 +9,5 @@ services:
       MAPAE_ISSUER: "https://mapae.example.org"
       MAPAE_SIGNING_ALGORITHM: "EdDSA"
       MAPAE_API_KEY: "${MAPAE_API_KEY:-}"
+      MAPAE_ALLOW_UNAUTHENTICATED: "${MAPAE_ALLOW_UNAUTHENTICATED:-false}"
     restart: unless-stopped

@@ -83,4 +83,32 @@ describe("createMapaeFetch and verifyMapaeRequest", () => {
       assert.equal(tampered.reason, "malformed");
     }
   });
+
+  it("preserves existing Request headers and enforces allowedOrigins when configured", async () => {
+    let observedHeaders: Headers | undefined;
+    const mockFetch: FetchLike = async (_input, init) => {
+      observedHeaders = new Headers(init?.headers);
+      return new Response("ok", { status: 200 });
+    };
+
+    const mapaeFetch = createMapaeFetch({
+      getToken: () => "tok_req",
+      allowedOrigins: ["https://api.example.com"],
+      fetch: mockFetch,
+    });
+
+    const req = new Request("https://api.example.com/items", {
+      headers: { "x-request-header": "keep-me" },
+    });
+    await mapaeFetch(req, { headers: { "x-init-header": "also-kept" } });
+
+    assert.equal(observedHeaders?.get("authorization"), "Mapae tok_req");
+    assert.equal(observedHeaders?.get("x-request-header"), "keep-me");
+    assert.equal(observedHeaders?.get("x-init-header"), "also-kept");
+
+    await assert.rejects(
+      () => mapaeFetch("https://untrusted.example.org/steal"),
+      /disallowed origin/,
+    );
+  });
 });

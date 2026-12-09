@@ -10,7 +10,7 @@ import {
   type SigningKeyPair,
   type VerifyMapaeResult,
 } from "./crypto.js";
-import { assertTransition } from "./lifecycle.js";
+import { assertTransition, InvalidTransitionError } from "./lifecycle.js";
 import { fanOutCapabilityAction, ProviderRegistry, type FanOutItemResult } from "./provider.js";
 import type {
   AgentIdentity,
@@ -215,6 +215,74 @@ export class MapaeControlPlane {
         options.actorId,
         now,
       );
+
+      // Re-check lifecycle state after async provisioning to prevent resurrecting a concurrently revoked/suspended Mapae.
+      const latest = this.records.get(mapaeId);
+      if (!latest || latest.status !== existing.status) {
+        await Promise.allSettled(
+          Object.entries(bindings).map(async ([kind, binding]) => {
+            if (!binding || binding.status === "failed") return;
+            const provider = this.registry.get(kind as CapabilityKind, binding.providerId);
+            if (provider) {
+              await provider.revoke(mapaeId, binding);
+            }
+          }),
+        );
+        throw new InvalidTransitionError(latest?.status ?? "revoked", "active");
+      }
+
+      // Revoke replaced provider bindings so old wallet/auth resources are not orphaned.
+      const replacedEntries = (
+        Object.entries(bindings) as Array<[CapabilityKind, CapabilityBinding | undefined]>
+      ).flatMap(([kind, newBinding]) => {
+        if (!newBinding || newBinding.status === "failed") return [];
+        const oldBinding = existing.capabilities[kind];
+        if (
+          !oldBinding ||
+          oldBinding.status === "revoked" ||
+          (oldBinding.providerId === newBinding.providerId &&
+            oldBinding.externalRef === newBinding.externalRef)
+        ) {
+          return [];
+        }
+        return [{ kind, oldBinding }];
+      });
+
+      if (replacedEntries.length > 0) {
+        const cleanupOutcomes = await Promise.allSettled(
+          replacedEntries.map(async ({ kind, oldBinding }) => {
+            const oldProvider = this.registry.get(kind, oldBinding.providerId);
+            if (!oldProvider) {
+              throw new Error(`No provider registered for ${kind}:${oldBinding.providerId}`);
+            }
+            await oldProvider.revoke(mapaeId, oldBinding);
+          }),
+        );
+
+        for (let i = 0; i < replacedEntries.length; i += 1) {
+          const { kind, oldBinding } = replacedEntries[i];
+          const outcome = cleanupOutcomes[i];
+          this.recordAudit({
+            mapaeId,
+            agentId: existing.identity.agentId,
+            action: outcome.status === "fulfilled" ? "capability.revoked" : "capability.failed",
+            actorId: options.actorId,
+            timestamp: nowIso,
+            detail: {
+              kind,
+              providerId: oldBinding.providerId,
+              replaced: true,
+              error:
+                outcome.status === "rejected"
+                  ? outcome.reason instanceof Error
+                    ? outcome.reason.message
+                    : String(outcome.reason)
+                  : undefined,
+            },
+          });
+        }
+      }
+
       nextCapabilities = { ...nextCapabilities, ...bindings };
     }
 
@@ -418,8 +486,13 @@ export class MapaeControlPlane {
       [CapabilityKind, CapabilityBinding | undefined]
     >) {
       if (!binding) continue;
-      const { error: _omitted, ...safeBinding } = binding;
-      sanitizedCapabilities[kind] = safeBinding;
+      sanitizedCapabilities[kind] = {
+        kind: binding.kind,
+        providerId: binding.providerId,
+        externalRef: binding.externalRef,
+        status: binding.status,
+        updatedAt: binding.updatedAt,
+      };
     }
 
     const claims: MapaeTokenClaims = {

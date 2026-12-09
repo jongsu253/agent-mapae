@@ -26,4 +26,8 @@ This MCP server exposes **strictly Holder-scoped tools** for an autonomous agent
 }
 ```
 
-For live environments, omit `--demo` and set `MAPAE_TOKEN` and `MAPAE_JWKS_URL` (or `MAPAE_SERVER_URL`).
+For live environments, omit `--demo` (the server fails closed without `MAPAE_TOKEN`) and set:
+
+- `MAPAE_TOKEN` — Signed Mapae token for the agent (required in live mode)
+- `MAPAE_SERVER_URL` _(recommended)_ — Control Plane base URL for live status/revocation checks and JWKS discovery (`/.well-known/jwks.json`), or set `MAPAE_JWKS_URL`
+- `MAPAE_TOTP_SEED_<SERVICE>` _(optional, e.g. `MAPAE_TOTP_SEED_GITHUB`)_ — Base32 seed or `otpauth://` URI used by `mapae_get_totp`

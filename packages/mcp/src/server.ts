@@ -3,15 +3,30 @@ import type { Readable, Writable } from "node:stream";
 import {
   isMapaeUsable,
   summarizeCapabilities,
+  verifyMapaeToken,
   type CapabilityBinding,
   type CapabilityKind,
+  type JwksDocument,
   type MapaeControlPlane,
   type VerifyMapaeResult,
 } from "@agent-mapae/core";
-import type { AgentKeychain } from "@agent-mapae/provider-auth";
+import { generateTotp, parseOtpAuthUri, type AgentKeychain } from "@agent-mapae/provider-auth";
+
+export interface HolderWhoami {
+  readonly mapaeId: unknown;
+  readonly version: unknown;
+  readonly agentId: unknown;
+  readonly name: unknown;
+  readonly sponsor: unknown;
+  readonly status: string;
+  readonly usable: boolean;
+  readonly expiresAt?: string;
+  readonly capabilitySummary?: unknown;
+  readonly capabilities: unknown;
+}
 
 export interface HolderContext {
-  whoami(): Promise<Record<string, unknown>>;
+  whoami(): Promise<HolderWhoami>;
   present(): Promise<{
     readonly token: string;
     readonly mapaeId: string;
@@ -110,6 +125,125 @@ export function createControlPlaneHolderContext(
         code: otp.code,
         expiresInSeconds: otp.expiresInSeconds,
       };
+    },
+  };
+}
+
+export interface LiveHolderContextOptions {
+  readonly token: string;
+  readonly jwksUrl?: string;
+  readonly serverUrl?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly clock?: () => Date;
+}
+
+function decodeJwtClaims(token: string): Record<string, unknown> {
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts.some((p) => p.length === 0)) {
+    throw new Error("Invalid MAPAE_TOKEN format");
+  }
+  return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
+}
+
+/**
+ * Creates a live Holder context backed by a signed Mapae token, optional Control Plane URL, and env TOTP seeds.
+ */
+export function createLiveHolderContext(options: LiveHolderContextOptions): HolderContext {
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const clock = options.clock ?? (() => new Date());
+  const env = options.env ?? process.env;
+  const baseServerUrl = options.serverUrl?.replace(/\/+$/, "");
+  const jwksUrl =
+    options.jwksUrl ?? (baseServerUrl ? `${baseServerUrl}/.well-known/jwks.json` : undefined);
+
+  async function assertUsableToken(claims: Record<string, unknown>): Promise<void> {
+    const now = clock();
+    if (typeof claims.exp === "number" && claims.exp * 1000 <= now.getTime()) {
+      throw new Error("Mapae token is expired");
+    }
+    if (baseServerUrl) {
+      const res = await fetchFn(`${baseServerUrl}/v1/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: options.token }),
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to verify Mapae status: ${res.status}`);
+      }
+      const result = (await res.json()) as VerifyMapaeResult;
+      if (!result.valid) {
+        throw new Error(`Mapae is not usable (reason=${result.reason})`);
+      }
+    }
+  }
+
+  return {
+    async whoami(): Promise<HolderWhoami> {
+      const claims = decodeJwtClaims(options.token);
+      const isExpired = typeof claims.exp === "number" && claims.exp * 1000 <= clock().getTime();
+      return {
+        mapaeId: claims.jti,
+        version: claims.ver,
+        agentId: claims.sub,
+        name: claims.name,
+        sponsor: claims.sponsorSnapshot,
+        status: isExpired ? "expired" : "active",
+        usable: !isExpired,
+        expiresAt:
+          typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : undefined,
+        capabilities: claims.capabilitiesSnapshot,
+      };
+    },
+
+    async present() {
+      const claims = decodeJwtClaims(options.token);
+      await assertUsableToken(claims);
+      return {
+        token: options.token,
+        mapaeId: String(claims.jti ?? ""),
+        version: Number(claims.ver ?? 1),
+        expiresAt:
+          typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : undefined,
+      };
+    },
+
+    async verifyPeer(peerToken: string, expectedIssuer?: string) {
+      if (!jwksUrl) {
+        throw new Error("MAPAE_JWKS_URL or MAPAE_SERVER_URL is required to verify peers");
+      }
+      const res = await fetchFn(jwksUrl);
+      if (!res.ok) {
+        throw new Error(`Failed to fetch JWKS from ${jwksUrl}: ${res.status}`);
+      }
+      const jwks = (await res.json()) as JwksDocument;
+      return verifyMapaeToken(peerToken, { jwks, expectedIssuer, now: clock() });
+    },
+
+    async getTotp(service: string) {
+      const claims = decodeJwtClaims(options.token);
+      await assertUsableToken(claims);
+
+      const envKey = `MAPAE_TOTP_SEED_${service.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
+      const rawSeed = env[envKey];
+      if (!rawSeed) {
+        throw new Error(`Missing ${envKey} for 2FA TOTP generation`);
+      }
+
+      const timestampMs = clock().getTime();
+      const otp = rawSeed.startsWith("otpauth://")
+        ? (() => {
+            const parsed = parseOtpAuthUri(rawSeed);
+            return generateTotp(parsed.secret, {
+              timestampMs,
+              digits: parsed.digits,
+              periodSeconds: parsed.periodSeconds,
+              algorithm: parsed.algorithm,
+            });
+          })()
+        : generateTotp(rawSeed, { timestampMs });
+
+      return { service, code: otp.code, expiresInSeconds: otp.expiresInSeconds };
     },
   };
 }

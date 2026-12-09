@@ -6,6 +6,7 @@ import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
   createControlPlaneHolderContext,
+  createLiveHolderContext,
   createMapaeMcpHandler,
   startStdioMcpServer,
 } from "./index.js";
@@ -164,5 +165,55 @@ describe("@agent-mapae/mcp Holder server", () => {
     };
     assert.equal(parsed.id, 1);
     assert.deepEqual(parsed.result, {});
+  });
+
+  it("enforces expiry, remote revocation, otpauth URIs, and whoami status in live holder mode", async () => {
+    let now = new Date("2026-01-01T00:00:00Z");
+    const cp = new MapaeControlPlane({
+      issuer: "https://mapae.test",
+      clock: () => now,
+    });
+    const issued = await cp.issue({
+      name: "LiveAgent",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      ttlSeconds: 300,
+    });
+
+    const live = createLiveHolderContext({
+      token: issued.token,
+      serverUrl: "https://cp.example.test",
+      env: {
+        MAPAE_TOTP_SEED_GITHUB:
+          "otpauth://totp/Acme:zero?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Acme",
+      },
+      clock: () => now,
+      fetch: async (url) => {
+        if (String(url).endsWith("/v1/verify")) {
+          const verified = await cp.verify(issued.token);
+          return new Response(JSON.stringify(verified), { status: 200 });
+        }
+        return new Response(JSON.stringify(cp.getJwks()), { status: 200 });
+      },
+    });
+
+    const who = await live.whoami();
+    assert.equal(who.status, "active");
+    assert.equal(who.usable, true);
+
+    const otp = await live.getTotp("github");
+    assert.match(otp.code, /^\d{6}$/);
+
+    // Revoking remotely blocks live present() and getTotp()
+    await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
+    await assert.rejects(() => live.present(), /revoked/);
+    await assert.rejects(() => live.getTotp("github"), /revoked/);
+
+    // Expired token is also rejected even without remote call
+    now = new Date("2026-01-01T01:00:00Z");
+    const whoExpired = await live.whoami();
+    assert.equal(whoExpired.status, "expired");
+    assert.equal(whoExpired.usable, false);
+    await assert.rejects(() => live.getTotp("github"), /expired/);
   });
 });

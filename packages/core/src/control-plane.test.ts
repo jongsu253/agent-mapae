@@ -228,4 +228,139 @@ describe("MapaeControlPlane", () => {
     assert.equal(fanOut.results[0].ok, false);
     assert.match(fanOut.results[0].error ?? "", /email:email-v1/);
   });
+
+  it("prevents async reissue from resurrecting a concurrently revoked Mapae and revokes orphaned bindings", async () => {
+    const revokedRefs: string[] = [];
+    let releaseProvision!: () => void;
+    const provisionStarted = new Promise<void>((resolve) => {
+      // resolved when slow provider starts provisioning
+      releaseProvision = resolve;
+    });
+    let allowProvisionFinish!: () => void;
+    const provisionGate = new Promise<void>((resolve) => {
+      allowProvisionFinish = resolve;
+    });
+
+    const slowEmail: CapabilityProvider = {
+      kind: "email",
+      providerId: "email-slow",
+      async provision(ctx) {
+        releaseProvision();
+        await provisionGate;
+        return {
+          kind: "email",
+          providerId: "email-slow",
+          externalRef: `${ctx.mapaeId}-slow`,
+          status: "active",
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      async suspend(_id, b) {
+        return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
+      },
+      async revoke(_id, b) {
+        revokedRefs.push(b.externalRef ?? "");
+        return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
+      },
+      async getStatus(_id, b) {
+        return b.status;
+      },
+    };
+
+    const fastEmail: CapabilityProvider = {
+      kind: "email",
+      providerId: "email-fast",
+      async provision(ctx) {
+        return {
+          kind: "email",
+          providerId: "email-fast",
+          externalRef: `${ctx.mapaeId}-fast`,
+          status: "active",
+          updatedAt: new Date().toISOString(),
+        };
+      },
+      async suspend(_id, b) {
+        return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
+      },
+      async revoke(_id, b) {
+        revokedRefs.push(b.externalRef ?? "");
+        return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
+      },
+      async getStatus(_id, b) {
+        return b.status;
+      },
+    };
+
+    const registry = new ProviderRegistry().register(fastEmail);
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email"],
+    });
+
+    registry.register(slowEmail, { setDefault: true });
+    const reissuePromise = cp.reissue(issued.record.mapaeId, {
+      actorId: "usr_1",
+      replaceCapabilities: ["email"],
+    });
+    await provisionStarted;
+    await cp.revoke(issued.record.mapaeId, { actorId: "usr_1", reason: "compromised" });
+    allowProvisionFinish();
+
+    await assert.rejects(reissuePromise, /revoked/);
+    assert.equal(cp.getMapae(issued.record.mapaeId)?.status, "revoked");
+    assert.equal(revokedRefs.includes(`${issued.record.mapaeId}-fast`), true);
+    assert.equal(revokedRefs.includes(`${issued.record.mapaeId}-slow`), true);
+  });
+
+  it("revokes replaced capability bindings on reissue and excludes metadata from signed claims", async () => {
+    const revokedProviders: string[] = [];
+    const makeMetaProvider = (providerId: string): CapabilityProvider => ({
+      kind: "wallet",
+      providerId,
+      async provision(ctx) {
+        return {
+          kind: "wallet",
+          providerId,
+          externalRef: `${ctx.mapaeId}-${providerId}`,
+          status: "active",
+          updatedAt: new Date().toISOString(),
+          metadata: { internalSecretRef: "vault://secret" },
+        };
+      },
+      async suspend(_id, b) {
+        return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
+      },
+      async revoke(_id, b) {
+        revokedProviders.push(providerId);
+        return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
+      },
+      async getStatus(_id, b) {
+        return b.status;
+      },
+    });
+
+    const registry = new ProviderRegistry().register(makeMetaProvider("wallet-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const v1 = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["wallet"],
+    });
+
+    const payload = JSON.parse(
+      Buffer.from(v1.token.split(".")[1], "base64url").toString("utf8"),
+    ) as { capabilitiesSnapshot: { wallet?: { metadata?: unknown } } };
+    assert.equal(payload.capabilitiesSnapshot.wallet?.metadata, undefined);
+
+    registry.register(makeMetaProvider("wallet-v2"), { setDefault: true });
+    await cp.reissue(v1.record.mapaeId, {
+      actorId: "usr_1",
+      replaceCapabilities: ["wallet"],
+    });
+    assert.deepEqual(revokedProviders, ["wallet-v1"]);
+  });
 });

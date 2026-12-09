@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { MapaeControlPlane, verifyMapaeToken, type JwksDocument } from "@agent-mapae/core";
-import { AgentKeychain, generateTotp } from "@agent-mapae/provider-auth";
+import { MapaeControlPlane } from "@agent-mapae/core";
+import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
   createControlPlaneHolderContext,
+  createLiveHolderContext,
   startStdioMcpServer,
   type HolderContext,
 } from "./server.js";
@@ -13,16 +14,11 @@ const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
   console.error("Usage: agent-mapae-mcp [--demo]");
   console.error("  --demo   Start with an in-memory demo agent Mapae and sample TOTP seed");
+  console.error("  Live mode requires MAPAE_TOKEN to be set (fail-closed otherwise).");
   process.exit(0);
 }
 
-function decodeClaims(t: string): Record<string, unknown> {
-  const parts = t.split(".");
-  if (parts.length !== 3) throw new Error("Invalid MAPAE_TOKEN format");
-  return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
-}
-
-const isDemo = args.includes("--demo") || !process.env.MAPAE_TOKEN;
+const isDemo = args.includes("--demo");
 
 async function buildHolder(): Promise<HolderContext> {
   if (isDemo) {
@@ -55,57 +51,20 @@ async function buildHolder(): Promise<HolderContext> {
     });
   }
 
-  const token = process.env.MAPAE_TOKEN!;
-  const jwksUrl =
-    process.env.MAPAE_JWKS_URL ??
-    (process.env.MAPAE_SERVER_URL
-      ? `${process.env.MAPAE_SERVER_URL.replace(/\/+$/, "")}/.well-known/jwks.json`
-      : undefined);
+  const token = process.env.MAPAE_TOKEN;
+  if (!token) {
+    console.error(
+      "Missing MAPAE_TOKEN. Set MAPAE_TOKEN for live mode or pass --demo for an in-memory demo agent.",
+    );
+    process.exit(1);
+  }
 
-  return {
-    async whoami() {
-      const claims = decodeClaims(token);
-      return {
-        mapaeId: claims.jti,
-        version: claims.ver,
-        agentId: claims.sub,
-        name: claims.name,
-        sponsor: claims.sponsorSnapshot,
-        capabilities: claims.capabilitiesSnapshot,
-        exp: claims.exp,
-      };
-    },
-    async present() {
-      const claims = decodeClaims(token);
-      return {
-        token,
-        mapaeId: String(claims.jti ?? ""),
-        version: Number(claims.ver ?? 1),
-        expiresAt:
-          typeof claims.exp === "number" ? new Date(claims.exp * 1000).toISOString() : undefined,
-      };
-    },
-    async verifyPeer(peerToken: string, expectedIssuer?: string) {
-      if (!jwksUrl) {
-        throw new Error("MAPAE_JWKS_URL or MAPAE_SERVER_URL is required to verify peers");
-      }
-      const res = await fetch(jwksUrl);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch JWKS from ${jwksUrl}: ${res.status}`);
-      }
-      const jwks = (await res.json()) as JwksDocument;
-      return verifyMapaeToken(peerToken, { jwks, expectedIssuer });
-    },
-    async getTotp(service: string) {
-      const envKey = `MAPAE_TOTP_SEED_${service.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
-      const seed = process.env[envKey];
-      if (!seed) {
-        throw new Error(`Missing ${envKey} for 2FA TOTP generation`);
-      }
-      const otp = generateTotp(seed);
-      return { service, code: otp.code, expiresInSeconds: otp.expiresInSeconds };
-    },
-  };
+  return createLiveHolderContext({
+    token,
+    jwksUrl: process.env.MAPAE_JWKS_URL,
+    serverUrl: process.env.MAPAE_SERVER_URL,
+    env: process.env,
+  });
 }
 
 const holder = await buildHolder();

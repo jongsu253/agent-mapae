@@ -20,11 +20,11 @@ Use the 4 Holder-only MCP tools:
 - `mapae_whoami` — Check your `agentId`, `mapaeId`, sponsoring organization, status, and active capabilities.
 - `mapae_present` — Obtain your active signed Mapae token for external presentation.
 - `mapae_verify` — Verify a peer agent's Mapae token against the Control Plane JWKS.
-- `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA code for a bound service (`github`, etc.).
+- `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA code for a bound service (`github`, etc.; reads `MAPAE_TOTP_SEED_<SERVICE>` in live mode, supporting Base32 or `otpauth://` URIs, gated by `MAPAE_TOKEN` expiry and optional `MAPAE_SERVER_URL` revocation check).
 
 ## Option 2: Via Holder CLI (`@agent-mapae/cli`)
 
-When MCP is unavailable, run:
+When MCP is unavailable, run (via `pnpm --filter @agent-mapae/cli exec agent-mapae` or `node packages/cli/dist/bin.js`):
 
 ```bash
 # Inspect your current Mapae identity (reads MAPAE_TOKEN or --token)

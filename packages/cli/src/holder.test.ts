@@ -53,4 +53,31 @@ describe("Holder CLI helpers", () => {
 
     assert.throws(() => runOtp({ service: "github", env: {} }), /MAPAE_TOTP_SEED_GITHUB/);
   });
+
+  it("refuses to generate TOTP codes when MAPAE_TOKEN is expired", async () => {
+    const issuedAt = new Date("2026-01-01T00:00:00Z");
+    const cp = new MapaeControlPlane({
+      issuer: "https://mapae.test",
+      clock: () => issuedAt,
+    });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      ttlSeconds: 60,
+    });
+
+    assert.throws(
+      () =>
+        runOtp({
+          service: "github",
+          env: {
+            MAPAE_TOKEN: issued.token,
+            MAPAE_TOTP_SEED_GITHUB: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+          },
+          timestampMs: new Date("2026-01-01T00:05:00Z").getTime(),
+        }),
+      /expired/,
+    );
+  });
 });

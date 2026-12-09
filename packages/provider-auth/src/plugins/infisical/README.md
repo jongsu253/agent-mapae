@@ -9,7 +9,9 @@ This plugin provides two integration points:
 1. **`createInfisicalSecretVault`**: Backs `AgentKeychain` with Infisical Secrets API (`/api/v4/secrets`) using Universal Auth.
 2. **`createInfisicalMachineIdentityConnector`**: Provisions a dedicated Machine Identity per agent (`POST /api/v1/identities`) with a Universal Auth client secret, and deletes it on Mapae revocation.
 
-## Required Environment Variables
+## Required Environment Variables (`MAPAE_AUTH_PROVIDER=infisical` Connector)
+
+`loadProvidersFromEnv` wires `createInfisicalMachineIdentityConnector` with the variables below. To back `AgentKeychain` with `createInfisicalSecretVault`, instantiate it programmatically with Universal Auth (`clientId`, `clientSecret`, `projectId`, `environment`).
 
 - `MAPAE_AUTH_PROVIDER=infisical`
 - `INFISICAL_SITE_URL` _(optional, default `https://app.infisical.com`)_

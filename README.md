@@ -30,14 +30,17 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 - [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, Holder CLI (`whoami`, `verify`, `otp`), `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
 - [`skills/agent-mapae/SKILL.md`](skills/agent-mapae/SKILL.md): Agent skill guide for using Mapae via MCP, CLI, or `createMapaeFetch`.
 
-## Quickstart Demo & Server (Node >= 24)
+## Quickstart Demo & Server (`mise` or Node >= 24)
 
 ```bash
+mise install   # optional: installs Node 24 & pnpm 12.18.0 from mise.toml
 pnpm install
 pnpm check
 pnpm demo
 pnpm demo:pqc
 pnpm serve
+# Or load local provider settings from .env:
+node --env-file=.env packages/cli/dist/bin.js serve
 ```
 
 ## Docker / Container Usage
@@ -48,14 +51,14 @@ Run the Control Plane HTTP server (`GET /health`, `GET /.well-known/jwks.json`, 
 docker compose up --build
 ```
 
-Or build directly:
+Or build directly (use `MAPAE_API_KEY` or `MAPAE_ALLOW_UNAUTHENTICATED=true` when binding `0.0.0.0`):
 
 ```bash
 docker build -t agent-mapae:local .
-docker run -p 127.0.0.1:3700:3700 --env-file .env.example agent-mapae:local
+docker run -p 127.0.0.1:3700:3700 -e MAPAE_API_KEY=dev-secret --env-file .env.example agent-mapae:local
 ```
 
-See [`.env.example`](./.env.example) for all Control Plane and provider environment variables. Unconfigured capabilities automatically fall back to mock providers.
+See [`.env.example`](./.env.example) for all Control Plane and provider environment variables. Unconfigured capabilities automatically fall back to mock providers. (`docker-compose.yml` passes `MAPAE_API_KEY` / `MAPAE_ALLOW_UNAUTHENTICATED` from your shell.)
 
 ## Security & Reference Status
 
@@ -70,7 +73,7 @@ Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`
 Autonomous agents consume an issued Mapae through strictly **Holder-scoped** interfaces (separate from Issuer/Admin lifecycle controls):
 
 1. **MCP Server** ([`packages/mcp`](packages/mcp/README.md)): Connect any MCP client via `node packages/mcp/dist/bin.js --demo` (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
-2. **Holder CLI & Skill** ([`packages/cli`](packages/cli/README.md), [`SKILL.md`](skills/agent-mapae/SKILL.md)): `agent-mapae whoami`, `agent-mapae verify <token> --jwks <path-or-url>`, `agent-mapae otp <service>`.
+2. **Holder CLI & Skill** ([`packages/cli`](packages/cli/README.md), [`SKILL.md`](skills/agent-mapae/SKILL.md)): `pnpm --filter @agent-mapae/cli exec agent-mapae whoami`, `verify <token> --jwks <path-or-url>`, `otp <service>` (or `node packages/cli/dist/bin.js ...`).
 3. **HTTP Transport Helpers** ([`packages/core`](packages/core/README.md)): Use `createMapaeFetch({ getToken })` to attach `Authorization: Mapae <token>` automatically, and `verifyMapaeRequest(headers, { jwks })` on receiving services.
 
 ## Quick Example

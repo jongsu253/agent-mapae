@@ -2,7 +2,7 @@ Part of [@agent-mapae/provider-auth](../../../README.md).
 
 # Slack Bot Plugin
 
-Connects an agent as an independent [Slack Bot](https://api.slack.com/authentication/basics) (`auth.test` verification and `auth.revoke` on kill-switch).
+Connects an agent as an independent [Slack Bot](https://docs.slack.dev/authentication/) (`auth.test` verification; local `AgentKeychain` purge on `revoke()` by default, or remote `auth.revoke` with `revokeSharedToken: true`).
 
 ## Required Environment Variables
 

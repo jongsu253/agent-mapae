@@ -69,11 +69,21 @@ export async function runVerify(options: {
 
 export function runOtp(options: {
   readonly service: string;
+  readonly token?: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly envVarName?: string;
   readonly timestampMs?: number;
 }): { readonly service: string; readonly code: string; readonly expiresInSeconds: number } {
   const env = options.env ?? process.env;
+  const token = options.token ?? env.MAPAE_TOKEN;
+  if (token) {
+    const summary = runWhoami(token);
+    const nowMs = options.timestampMs ?? Date.now();
+    if (summary.expiresAt && Date.parse(summary.expiresAt) <= nowMs) {
+      throw new Error("Mapae token is expired; refusing to generate TOTP code");
+    }
+  }
+
   const envKey =
     options.envVarName ??
     `MAPAE_TOTP_SEED_${options.service.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;

@@ -20,11 +20,11 @@ if (args.includes("--help") || args.includes("-h")) {
   console.log("Usage:");
   console.log("  agent-mapae demo [--pqc]");
   console.log(
-    "  agent-mapae serve [--port 3700] [--host 127.0.0.1] [--issuer https://mapae.example.org] [--pqc]",
+    "  agent-mapae serve [--port 3700] [--host 127.0.0.1] [--issuer https://mapae.example.org] [--pqc] [--allow-unauthenticated]",
   );
-  console.log("  agent-mapae whoami [--token <jwt>] [--json]");
-  console.log("  agent-mapae verify <token> --jwks <path-or-url> [--issuer <url>] [--json]");
-  console.log("  agent-mapae otp <service> [--env <VAR_NAME>] [--json]");
+  console.log("  agent-mapae whoami [--token <jwt>]");
+  console.log("  agent-mapae verify <token> --jwks <path-or-url> [--issuer <url>]");
+  console.log("  agent-mapae otp <service> [--env <VAR_NAME>]");
   process.exit(0);
 }
 
@@ -59,11 +59,12 @@ if (command === "demo") {
     keychain,
   });
 
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
   const allowUnauthenticated =
     args.includes("--allow-unauthenticated") || process.env.MAPAE_ALLOW_UNAUTHENTICATED === "true";
-  if (hasRealProvider && !apiKey && !allowUnauthenticated) {
+  if ((hasRealProvider || !isLoopback) && !apiKey && !allowUnauthenticated) {
     console.error(
-      "Refusing to start with real providers enabled without MAPAE_API_KEY. Set MAPAE_API_KEY or pass --allow-unauthenticated for local testing.",
+      "Refusing to start without MAPAE_API_KEY when real providers are enabled or binding to a non-loopback host. Set MAPAE_API_KEY or pass --allow-unauthenticated for local testing.",
     );
     process.exit(1);
   }
