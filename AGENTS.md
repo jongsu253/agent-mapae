@@ -15,7 +15,7 @@ Inspired by the Joseon-era *Mapae* medallion, an agent receives a single verifia
 4. **Partial-failure resilience**: Each capability binding tracks its own status (`pending`, `active`, `suspended`, `failed`, `revoked`). A failing or missing provider must never block Mapae issuance, suspension, or revocation.
 5. **Kill-switch fan-out**: Suspending or revoking a Mapae propagates across all bound capability providers via `Promise.allSettled`, recording per-provider outcomes and errors.
 6. **Identifier portability**: Organization-owned domains and namespaces stay decoupled from underlying capability providers.
-7. **Minimal runtime dependencies**: Prefer Node.js built-ins (`node:crypto`, `node:test`) in core packages.
+7. **Minimal runtime dependencies**: Prefer Node.js built-ins (`node:crypto`, `fetch`, `node:dns/promises`) for runtime code; keep dev tooling strictly in `devDependencies`.
 
 ## Domain Modeling Rules
 
@@ -44,11 +44,11 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs `oxfmt --check`, `oxlint --deny-warnings`, `pnpm build`, and `pnpm test` across all workspace packages and **must pass with zero failures** before committing or opening a PR. Run `pnpm fmt` to auto-format files.
+`pnpm check` runs `oxfmt --check`, `oxlint --deny-warnings`, `pnpm typecheck`, `pnpm build`, and `pnpm test` (Vitest) across all workspace packages and **must pass with zero failures** before committing or opening a PR. Run `pnpm fmt` to auto-format files, `pnpm test:watch` for watch mode, and `pnpm test:coverage` for V8 coverage.
 
 ## Contribution Conventions
 
 - **TypeScript ESM (`NodeNext`)**: All relative imports must include the `.js` extension (e.g., `import { ... } from "./types.js";`).
-- **Tests required**: Add or update `node:test` suites for all state transitions, cryptographic verification paths, and partial-failure / kill-switch edge cases.
+- **Tests required**: Add or update Vitest suites for all state transitions, cryptographic verification paths, and partial-failure / kill-switch edge cases.
 - **Repository hygiene**: Never commit secrets, credentials, or scratch/planning notes. Track roadmap items and design tasks in GitHub Issues and Milestones.
 - **Plugin & 3-tier documentation convention**: Place vendor/service adapters under `packages/provider-<kind>/src/plugins/<vendor>/{index.ts,README.md}`. Keep capability principles in `packages/provider-<kind>/README.md` with a concise plugin link table, and keep vendor links, env vars, and vendor constraints in the plugin's `README.md` without duplicating parent content.

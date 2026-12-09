@@ -1,0 +1,32 @@
+name: Capability Provider Request
+description: Propose a new Capability Provider or vendor plugin for agent-mapae
+title: "[Provider]: "
+labels: ["enhancement", "provider"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Capability Kind
+      description: Which capability contract does this provider implement?
+      options:
+        - email
+        - phone
+        - auth
+        - wallet
+        - verification
+    validations:
+      required: true
+  - type: input
+    id: vendor
+    attributes:
+      label: Vendor / Protocol Name & Docs URL
+      description: Name of the service or protocol and a link to its official API/developer documentation.
+    validations:
+      required: true
+  - type: textarea
+    id: lifecycle
+    attributes:
+      label: Lifecycle Mapping Notes
+      description: How should provision, suspend, revoke (idempotent on 404), and getStatus map to the vendor API?
+    validations:
+      required: true

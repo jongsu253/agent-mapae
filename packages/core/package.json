@@ -2,7 +2,12 @@
   "name": "@agent-mapae/core",
   "version": "0.0.1",
   "license": "MIT",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -11,6 +16,6 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test dist/*.test.js"
+    "test": "vitest run --config ../../vitest.config.ts"
   }
 }

@@ -62,4 +62,4 @@ pnpm fmt
 pnpm check
 ```
 
-Ensure `pnpm check` (`oxfmt --check`, `oxlint --deny-warnings`, `tsc` build, and `node --test`) passes with zero warnings or failures before opening a pull request.
+Ensure `pnpm check` (`oxfmt --check`, `oxlint --deny-warnings`, `tsc --noEmit` typecheck, `tsc` build, and Vitest) passes with zero warnings or failures before opening a pull request. Use `pnpm test:watch` during development and `pnpm test:coverage` to inspect V8 coverage.

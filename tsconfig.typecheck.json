@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "paths": {
+      "@agent-mapae/core": ["./packages/core/src/index.ts"],
+      "@agent-mapae/providers-mock": ["./packages/providers-mock/src/index.ts"],
+      "@agent-mapae/provider-email": ["./packages/provider-email/src/index.ts"],
+      "@agent-mapae/provider-verification": ["./packages/provider-verification/src/index.ts"],
+      "@agent-mapae/provider-phone": ["./packages/provider-phone/src/index.ts"],
+      "@agent-mapae/provider-wallet": ["./packages/provider-wallet/src/index.ts"],
+      "@agent-mapae/provider-auth": ["./packages/provider-auth/src/index.ts"],
+      "@agent-mapae/mcp": ["./packages/mcp/src/index.ts"],
+      "@agent-mapae/cli": ["./packages/cli/src/demo.ts"]
+    }
+  },
+  "include": ["packages/*/src/**/*.ts", "vitest.config.ts"]
+}

@@ -5,7 +5,12 @@
   "bin": {
     "agent-mapae": "./dist/bin.js"
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./dist/demo.d.ts",
@@ -14,7 +19,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "node --test dist/*.test.js",
+    "test": "vitest run --config ../../vitest.config.ts",
     "demo": "node dist/bin.js demo",
     "serve": "node dist/bin.js serve"
   },

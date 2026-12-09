@@ -1,26 +1,32 @@
 {
   "name": "agent-mapae",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@12.18.0",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "lint": "oxlint --deny-warnings packages",
-    "fmt": "oxfmt packages",
-    "fmt:check": "oxfmt --check packages",
+    "lint": "oxlint --deny-warnings packages vitest.config.ts",
+    "fmt": "oxfmt packages vitest.config.ts",
+    "fmt:check": "oxfmt --check packages vitest.config.ts",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "build": "pnpm -r build",
-    "test": "pnpm -r test",
-    "check": "pnpm fmt:check && pnpm lint && pnpm build && pnpm test",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm build && pnpm test",
     "demo": "pnpm --filter @agent-mapae/cli run demo",
     "demo:pqc": "pnpm --filter @agent-mapae/cli run demo -- --pqc",
     "serve": "pnpm --filter @agent-mapae/cli run serve"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "^5.1.2",
     "oxfmt": "^0.82.0",
     "oxlint": "^1.97.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }
