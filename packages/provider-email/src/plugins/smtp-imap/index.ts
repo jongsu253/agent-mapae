@@ -89,6 +89,15 @@ export function createSmtpImapEmailProvider(
           ? `${baseLocalPart}+${slug}@${domain}`
           : `${slug}@${domain}`;
 
+      const existing = await store.get(address);
+      if (
+        existing &&
+        existing.mapaeId !== context.mapaeId &&
+        (existing.status === "active" || existing.status === "suspended")
+      ) {
+        throw new Error(`Email alias already assigned: ${address}`);
+      }
+
       const nowIso = new Date().toISOString();
       await store.set({
         address,

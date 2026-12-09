@@ -183,4 +183,23 @@ describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
       assert.equal(newCheck.kid, pqcKey.kid);
     }
   });
+
+  it("rejects wrong typ header and malformed JWK shapes", async () => {
+    const key = generateSigningKeyPair("kid_1");
+    const now = new Date();
+    const header = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "jwt", kid: "kid_1" })).toString("base64url");
+    const payload = Buffer.from(JSON.stringify(makeClaims(Math.floor(now.getTime() / 1000)))).toString("base64url");
+    const wrongTypToken = `${header}.${payload}.sig`;
+    const typRes = await verifyMapaeToken(wrongTypToken, { jwks: exportJwks([key]), now });
+    assert.equal(typRes.valid, false);
+    if (!typRes.valid) assert.equal(typRes.reason, "malformed");
+
+    const validToken = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), key);
+    const malformedJwks = {
+      keys: [{ kty: "OKP" as const, crv: "Ed25519" as const, x: "", kid: "kid_1", use: "sig" as const, alg: "EdDSA" as const }],
+    };
+    const jwkRes = await verifyMapaeToken(validToken, { jwks: malformedJwks, now });
+    assert.equal(jwkRes.valid, false);
+    if (!jwkRes.valid) assert.equal(jwkRes.reason, "unsupported_alg");
+  });
 });

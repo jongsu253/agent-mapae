@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 
 const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
@@ -50,6 +50,18 @@ export function decodeBase32(input: string): Buffer {
   return Buffer.from(bytes);
 }
 
+function validateTotpParams(digits: number, periodSeconds: number, window?: number): void {
+  if (!Number.isInteger(digits) || digits < 6 || digits > 8) {
+    throw new RangeError(`TOTP digits must be an integer between 6 and 8 (got ${digits})`);
+  }
+  if (!Number.isInteger(periodSeconds) || periodSeconds < 1 || periodSeconds > 300) {
+    throw new RangeError(`TOTP periodSeconds must be an integer between 1 and 300 (got ${periodSeconds})`);
+  }
+  if (window !== undefined && (!Number.isInteger(window) || window < 0 || window > 10)) {
+    throw new RangeError(`TOTP window must be an integer between 0 and 10 (got ${window})`);
+  }
+}
+
 /**
  * Generates an RFC 6238 TOTP code using Node.js built-in HMAC.
  */
@@ -61,6 +73,7 @@ export function generateTotp(
   const periodSeconds = options.periodSeconds ?? 30;
   const digits = options.digits ?? 6;
   const algorithm = options.algorithm ?? "sha1";
+  validateTotpParams(digits, periodSeconds);
 
   const totalSeconds = Math.floor(timestampMs / 1000);
   const counter = Math.floor(totalSeconds / periodSeconds);
@@ -91,14 +104,20 @@ export function verifyTotp(
 ): boolean {
   const timestampMs = options.timestampMs ?? Date.now();
   const periodSeconds = options.periodSeconds ?? 30;
+  const digits = options.digits ?? 6;
   const window = options.window ?? 1;
+  validateTotpParams(digits, periodSeconds, window);
 
+  const codeBuf = Buffer.from(code, "utf8");
   for (let step = -window; step <= window; step += 1) {
     const candidate = generateTotp(secretBase32, {
       ...options,
+      digits,
+      periodSeconds,
       timestampMs: timestampMs + step * periodSeconds * 1000,
     });
-    if (candidate.code === code) {
+    const candidateBuf = Buffer.from(candidate.code, "utf8");
+    if (candidateBuf.length === codeBuf.length && timingSafeEqual(candidateBuf, codeBuf)) {
       return true;
     }
   }

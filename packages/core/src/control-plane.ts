@@ -383,9 +383,10 @@ export class MapaeControlPlane {
       isRevoked:
         options.checkRevocation === false
           ? undefined
-          : (mapaeId) => {
+          : (mapaeId, version) => {
               const rec = this.records.get(mapaeId);
-              return rec ? rec.status === "revoked" || rec.status === "suspended" : false;
+              if (!rec) return false;
+              return rec.status === "revoked" || rec.status === "suspended" || rec.version !== version;
             },
     });
   }
@@ -415,6 +416,15 @@ export class MapaeControlPlane {
       ? Math.floor(Date.parse(record.expiresAt) / 1000)
       : iat + this.defaultTtlSeconds;
 
+    const sanitizedCapabilities: Partial<Record<CapabilityKind, CapabilityBinding>> = {};
+    for (const [kind, binding] of Object.entries(record.capabilities) as Array<
+      [CapabilityKind, CapabilityBinding | undefined]
+    >) {
+      if (!binding) continue;
+      const { error: _omitted, ...safeBinding } = binding;
+      sanitizedCapabilities[kind] = safeBinding;
+    }
+
     const claims: MapaeTokenClaims = {
       iss: this.issuer,
       sub: record.identity.agentId,
@@ -424,7 +434,7 @@ export class MapaeControlPlane {
       exp,
       name: record.identity.name,
       sponsorSnapshot: record.identity.sponsor,
-      capabilitiesSnapshot: record.capabilities,
+      capabilitiesSnapshot: sanitizedCapabilities,
     };
 
     return signMapaeToken(claims, this.getActiveSigningKey());

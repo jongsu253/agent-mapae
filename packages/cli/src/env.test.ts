@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { MapaeControlPlane, ProviderRegistry } from "@agent-mapae/core";
+import { AgentKeychain, InMemorySecretVault } from "@agent-mapae/provider-auth";
 import { loadProvidersFromEnv } from "./env.js";
 
 describe("loadProvidersFromEnv", () => {
@@ -34,5 +36,18 @@ describe("loadProvidersFromEnv", () => {
       () => loadProvidersFromEnv({ MAPAE_WALLET_PROVIDER: "stripe-issuing" }),
       /STRIPE_SECRET_KEY/,
     );
+  });
+
+  it("wires AgentKeychain into auth providers when passed in options", () => {
+    const registry = new ProviderRegistry();
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+    const keychain = new AgentKeychain(cp, new InMemorySecretVault());
+
+    const res = loadProvidersFromEnv(
+      { MAPAE_AUTH_PROVIDER: "slack", SLACK_BOT_TOKEN: "xoxb-test" },
+      { registry, keychain },
+    );
+    assert.equal(res.activeProviders.auth, "auth-slack");
+    assert.equal(res.hasRealProvider, true);
   });
 });

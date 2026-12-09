@@ -1,7 +1,9 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   InvalidTransitionError,
   MapaeControlPlane,
+  type CapabilityKind,
   type IssueMapaeRequest,
   type LifecycleActionOptions,
   type ProviderRegistry,
@@ -10,10 +12,22 @@ import {
 } from "@agent-mapae/core";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 
+const VALID_CAPABILITIES = new Set<CapabilityKind>([
+  "email",
+  "phone",
+  "auth",
+  "wallet",
+  "verification",
+]);
+
 export interface MapaeHttpServerOptions {
   readonly issuer?: string;
   readonly signingAlgorithm?: SigningAlgorithm;
   readonly providers?: ProviderRegistry;
+  readonly controlPlane?: MapaeControlPlane;
+  readonly apiKey?: string;
+  readonly maxBodyBytes?: number;
+  readonly maxWalletBudgetUsd?: number;
 }
 
 class HttpError extends Error {
@@ -25,11 +39,19 @@ class HttpError extends Error {
   }
 }
 
-async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
+async function readJsonBody<T>(req: IncomingMessage, maxBodyBytes: number): Promise<T> {
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
   for await (const chunk of req) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    totalBytes += buf.length;
+    if (totalBytes > maxBodyBytes) {
+      throw new HttpError(413, `Request body exceeds ${maxBodyBytes} bytes`);
+    }
+    chunks.push(buf);
   }
+
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) {
     return {} as T;
@@ -50,18 +72,60 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
   res.end(payload);
 }
 
+function isAuthorized(req: IncomingMessage, expectedApiKey: string): boolean {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    return false;
+  }
+  const provided = header.slice("Bearer ".length);
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expectedApiKey, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetUsd: number): void {
+  if (!body.name || !body.sponsor || !body.actorId) {
+    throw new HttpError(400, "Missing required fields: name, sponsor, actorId");
+  }
+  if (body.ttlSeconds !== undefined) {
+    if (
+      typeof body.ttlSeconds !== "number" ||
+      !Number.isInteger(body.ttlSeconds) ||
+      body.ttlSeconds <= 0 ||
+      body.ttlSeconds > 31_536_000
+    ) {
+      throw new HttpError(400, "ttlSeconds must be an integer between 1 and 31536000");
+    }
+  }
+  if (body.capabilities !== undefined) {
+    if (!Array.isArray(body.capabilities) || body.capabilities.some((c) => !VALID_CAPABILITIES.has(c))) {
+      throw new HttpError(400, "capabilities must be an array of valid capability kinds");
+    }
+  }
+  const budget = body.capabilityConfigs?.wallet?.budgetUsd;
+  if (budget !== undefined) {
+    if (typeof budget !== "number" || !Number.isFinite(budget) || budget <= 0 || budget > maxWalletBudgetUsd) {
+      throw new HttpError(400, `wallet.budgetUsd must be between 0 and ${maxWalletBudgetUsd}`);
+    }
+  }
+}
+
 export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
   readonly server: Server;
   readonly controlPlane: MapaeControlPlane;
 } {
   const issuer = options.issuer ?? "https://mapae.example.org";
   const signingAlgorithm = options.signingAlgorithm ?? "EdDSA";
+  const maxBodyBytes = options.maxBodyBytes ?? 65_536;
+  const maxWalletBudgetUsd = options.maxWalletBudgetUsd ?? 1000;
   const providers = options.providers ?? createMockProviderRegistry();
-  const controlPlane = new MapaeControlPlane({
-    issuer,
-    signingAlgorithm,
-    providers,
-  });
+  const controlPlane =
+    options.controlPlane ??
+    new MapaeControlPlane({
+      issuer,
+      signingAlgorithm,
+      providers,
+    });
 
   const activeProviders = {
     email: providers.get("email")?.providerId ?? "none",
@@ -87,18 +151,11 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         return;
       }
 
-      if (method === "POST" && pathname === "/v1/mapae") {
-        const body = await readJsonBody<Partial<IssueMapaeRequest>>(req);
-        if (!body.name || !body.sponsor || !body.actorId) {
-          throw new HttpError(400, "Missing required fields: name, sponsor, actorId");
-        }
-        const result = await controlPlane.issue(body as IssueMapaeRequest);
-        sendJson(res, 201, result);
-        return;
-      }
-
       if (method === "POST" && pathname === "/v1/verify") {
-        const body = await readJsonBody<{ token?: string; expectedIssuer?: string; checkRevocation?: boolean }>(req);
+        const body = await readJsonBody<{ token?: string; expectedIssuer?: string; checkRevocation?: boolean }>(
+          req,
+          maxBodyBytes,
+        );
         if (!body.token) {
           throw new HttpError(400, "Missing required field: token");
         }
@@ -107,6 +164,19 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
           checkRevocation: body.checkRevocation,
         });
         sendJson(res, 200, result);
+        return;
+      }
+
+      // Management and audit routes require Bearer auth when apiKey is configured
+      if (options.apiKey && !isAuthorized(req, options.apiKey)) {
+        throw new HttpError(401, "Unauthorized");
+      }
+
+      if (method === "POST" && pathname === "/v1/mapae") {
+        const body = await readJsonBody<Partial<IssueMapaeRequest>>(req, maxBodyBytes);
+        validateIssueRequest(body, maxWalletBudgetUsd);
+        const result = await controlPlane.issue(body as IssueMapaeRequest);
+        sendJson(res, 201, result);
         return;
       }
 
@@ -131,7 +201,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         }
 
         if (method === "POST" && action === "reissue") {
-          const body = await readJsonBody<Partial<ReissueMapaeOptions>>(req);
+          const body = await readJsonBody<Partial<ReissueMapaeOptions>>(req, maxBodyBytes);
           if (!body.actorId) {
             throw new HttpError(400, "Missing required field: actorId");
           }
@@ -141,7 +211,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         }
 
         if (method === "POST" && action === "suspend") {
-          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req);
+          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
           if (!body.actorId) {
             throw new HttpError(400, "Missing required field: actorId");
           }
@@ -151,7 +221,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         }
 
         if (method === "POST" && action === "resume") {
-          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req);
+          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
           if (!body.actorId) {
             throw new HttpError(400, "Missing required field: actorId");
           }
@@ -161,7 +231,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         }
 
         if (method === "POST" && action === "revoke") {
-          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req);
+          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
           if (!body.actorId) {
             throw new HttpError(400, "Missing required field: actorId");
           }
@@ -185,7 +255,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         sendJson(res, 404, { error: err.message });
         return;
       }
-      sendJson(res, 500, { error: err instanceof Error ? err.message : "Internal server error" });
+      sendJson(res, 500, { error: "Internal server error" });
     }
   });
 

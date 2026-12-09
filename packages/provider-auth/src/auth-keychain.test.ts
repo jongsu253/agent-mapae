@@ -38,6 +38,14 @@ describe("RFC 6238 TOTP 2FA", () => {
     assert.equal(parsed.issuer, "Example");
     assert.equal(parsed.algorithm, "sha256");
   });
+
+  it("rejects invalid digits, periodSeconds, and window values", () => {
+    const secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    assert.throws(() => generateTotp(secret, { digits: 4 }), RangeError);
+    assert.throws(() => generateTotp(secret, { digits: Number.NaN }), RangeError);
+    assert.throws(() => generateTotp(secret, { periodSeconds: 0 }), RangeError);
+    assert.throws(() => verifyTotp(secret, "287082", { window: -1 }), RangeError);
+  });
 });
 
 describe("AgentKeychain gated by Mapae lifecycle", () => {
@@ -234,6 +242,9 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
       if (method === "POST" && url.endsWith("/api/v1/identities")) {
         return new Response(JSON.stringify({ identity: { id: "id_agent_1" } }), { status: 201 });
       }
+      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
       if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_agent_1/client-secrets")) {
         return new Response(JSON.stringify({ clientSecret: "ua_secret_xyz" }), { status: 201 });
       }
@@ -277,5 +288,66 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
     await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
     assert.equal(deleted, true);
     assert.equal(vault.get(`cred:${issued.record.mapaeId}:infisical`), undefined);
+  });
+
+  it("cleans up created Machine Identity if attaching Universal Auth fails, and protects shared Slack token by default", async () => {
+    let cleanedUp = false;
+    const failingInfisicalFetch: FetchLike = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      if (method === "POST" && url.endsWith("/api/v1/identities")) {
+        return new Response(JSON.stringify({ identity: { id: "id_rollback_1" } }), { status: 201 });
+      }
+      if (method === "POST" && url.endsWith("/api/v1/auth/universal-auth/identities/id_rollback_1")) {
+        return new Response("attach error", { status: 500 });
+      }
+      if (method === "DELETE" && url.endsWith("/api/v1/identities/id_rollback_1")) {
+        cleanedUp = true;
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 500 });
+    };
+
+    const connector = createInfisicalMachineIdentityConnector({
+      adminToken: "adm_tok",
+      organizationId: "org_1",
+      fetch: failingInfisicalFetch,
+    });
+    await assert.rejects(
+      () =>
+        connector.connect({
+          mapaeId: "mapae_1",
+          identity: {
+            agentId: "agt_1",
+            name: "Zero",
+            publicKey: "ed25519:x",
+            sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+            createdAt: new Date().toISOString(),
+          },
+        }),
+      /attach Universal Auth failed/,
+    );
+    assert.equal(cleanedUp, true);
+
+    let slackRemoteRevoked = false;
+    const slackFetch: FetchLike = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.endsWith("/auth.revoke")) {
+        slackRemoteRevoked = true;
+      }
+      return new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "B1" }), { status: 200 });
+    };
+
+    const safeSlack = createSlackBotConnector({ botToken: "xoxb-shared", fetch: slackFetch });
+    await safeSlack.revoke({ kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" }, "xoxb-shared");
+    assert.equal(slackRemoteRevoked, false);
+
+    const optInSlack = createSlackBotConnector({
+      botToken: "xoxb-shared",
+      revokeSharedToken: true,
+      fetch: slackFetch,
+    });
+    await optInSlack.revoke({ kind: "auth", providerId: "auth-slack", status: "active", updatedAt: "" }, "xoxb-shared");
+    assert.equal(slackRemoteRevoked, true);
   });
 });

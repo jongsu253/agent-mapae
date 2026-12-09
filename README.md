@@ -50,10 +50,16 @@ Or build directly:
 
 ```bash
 docker build -t agent-mapae:local .
-docker run -p 3700:3700 --env-file .env.example agent-mapae:local
+docker run -p 127.0.0.1:3700:3700 --env-file .env.example agent-mapae:local
 ```
 
 See [`.env.example`](./.env.example) for all Control Plane and provider environment variables. Unconfigured capabilities automatically fall back to mock providers.
+
+## Security & Reference Status
+
+- **In-memory reference Control Plane**: The built-in HTTP server stores signing keys, Mapae records, and audit logs in memory. Back it with persistent storage and TLS before production use.
+- **Authenticated management API**: `agent-mapae serve` binds to `127.0.0.1` by default and refuses to start with real providers unless `MAPAE_API_KEY` is configured (`Authorization: Bearer <token>`).
+- **Reference / experimental adapters**: External vendor plugins (`Resend`, `AgentMail`, `Korea AI Tel`, `Stripe Issuing`, `Infisical`, etc.) are reference adapters illustrating the `CapabilityProvider` contract — verify vendor API behavior against your target account before production deployment.
 
 Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
 

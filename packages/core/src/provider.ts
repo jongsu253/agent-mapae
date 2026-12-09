@@ -103,9 +103,9 @@ export async function fanOutCapabilityAction(
     entries
       .filter((entry): entry is [CapabilityKind, CapabilityBinding] => entry[1] !== undefined)
       .map(async ([kind, binding]): Promise<FanOutItemResult> => {
-        const provider = registry.get(kind, binding.providerId) ?? registry.get(kind);
+        const provider = registry.get(kind, binding.providerId);
         if (!provider) {
-          const error = `No provider registered for ${kind}`;
+          const error = `No provider registered for ${kind}:${binding.providerId}`;
           return {
             kind,
             providerId: binding.providerId,

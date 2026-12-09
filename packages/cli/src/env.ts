@@ -1,5 +1,6 @@
 import type { CapabilityKind, ProviderRegistry } from "@agent-mapae/core";
 import {
+  AgentKeychain,
   createGitHubAppConnector,
   createHashiCorpVaultConnector,
   createInfisicalMachineIdentityConnector,
@@ -20,6 +21,11 @@ import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 
 export type EnvRecord = Readonly<Record<string, string | undefined>>;
 
+export interface LoadProvidersOptions {
+  readonly registry?: ProviderRegistry;
+  readonly keychain?: AgentKeychain;
+}
+
 function requireEnv(env: EnvRecord, key: string, context: string): string {
   const val = env[key];
   if (!val) {
@@ -29,14 +35,25 @@ function requireEnv(env: EnvRecord, key: string, context: string): string {
 }
 
 /**
- * Builds a ProviderRegistry from environment variables, falling back to mock providers
- * for unconfigured capabilities while retaining any coexisting providers for zero-downtime migration.
+ * Builds or populates a ProviderRegistry from environment variables, falling back to mock
+ * providers for unconfigured capabilities while retaining coexisting providers.
  */
-export function loadProvidersFromEnv(env: EnvRecord = process.env): {
+export function loadProvidersFromEnv(
+  env: EnvRecord = process.env,
+  options: LoadProvidersOptions = {},
+): {
   readonly registry: ProviderRegistry;
   readonly activeProviders: Record<CapabilityKind, string>;
+  readonly hasRealProvider: boolean;
 } {
-  const registry = createMockProviderRegistry();
+  const registry = options.registry ?? createMockProviderRegistry();
+  if (options.registry) {
+    for (const mockProvider of createMockProviderRegistry().list()) {
+      if (!registry.has(mockProvider.kind, mockProvider.providerId)) {
+        registry.register(mockProvider);
+      }
+    }
+  }
 
   // --- Email ---
   if (env.RESEND_API_KEY) {
@@ -183,6 +200,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
             ),
             roleId: env.INFISICAL_ROLE_ID,
           }),
+          options.keychain,
         ),
       );
     } else if (authChoice === "vault") {
@@ -193,6 +211,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
             roleId: requireEnv(env, "VAULT_ROLE_ID", "MAPAE_AUTH_PROVIDER=vault"),
             secretId: requireEnv(env, "VAULT_SECRET_ID", "MAPAE_AUTH_PROVIDER=vault"),
           }),
+          options.keychain,
         ),
       );
     } else if (authChoice === "github") {
@@ -206,6 +225,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
               "MAPAE_AUTH_PROVIDER=github",
             ),
           }),
+          options.keychain,
         ),
       );
     } else if (authChoice === "slack") {
@@ -214,6 +234,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
           createSlackBotConnector({
             botToken: requireEnv(env, "SLACK_BOT_TOKEN", "MAPAE_AUTH_PROVIDER=slack"),
           }),
+          options.keychain,
         ),
       );
     } else if (authChoice === "linear") {
@@ -223,6 +244,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
             clientId: requireEnv(env, "LINEAR_CLIENT_ID", "MAPAE_AUTH_PROVIDER=linear"),
             clientSecret: requireEnv(env, "LINEAR_CLIENT_SECRET", "MAPAE_AUTH_PROVIDER=linear"),
           }),
+          options.keychain,
         ),
       );
     } else if (authChoice === "notion") {
@@ -231,6 +253,7 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
           createNotionIntegrationConnector({
             integrationToken: requireEnv(env, "NOTION_TOKEN", "MAPAE_AUTH_PROVIDER=notion"),
           }),
+          options.keychain,
         ),
       );
     } else {
@@ -238,14 +261,19 @@ export function loadProvidersFromEnv(env: EnvRecord = process.env): {
     }
   }
 
+  const activeProviders: Record<CapabilityKind, string> = {
+    email: registry.get("email")?.providerId ?? "none",
+    phone: registry.get("phone")?.providerId ?? "none",
+    auth: registry.get("auth")?.providerId ?? "none",
+    wallet: registry.get("wallet")?.providerId ?? "none",
+    verification: registry.get("verification")?.providerId ?? "none",
+  };
+
+  const hasRealProvider = Object.values(activeProviders).some((id) => !id.startsWith("mock-"));
+
   return {
     registry,
-    activeProviders: {
-      email: registry.get("email")?.providerId ?? "none",
-      phone: registry.get("phone")?.providerId ?? "none",
-      auth: registry.get("auth")?.providerId ?? "none",
-      wallet: registry.get("wallet")?.providerId ?? "none",
-      verification: registry.get("verification")?.providerId ?? "none",
-    },
+    activeProviders,
+    hasRealProvider,
   };
 }

@@ -2,6 +2,7 @@ import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../
 
 export function createSlackBotConnector(options: {
   readonly botToken: string;
+  readonly revokeSharedToken?: boolean;
   readonly baseUrl?: string;
   readonly fetch?: FetchLike;
 }): ServiceAccountConnector {
@@ -31,7 +32,12 @@ export function createSlackBotConnector(options: {
       return {
         externalRef: `slack:${data.team_id ?? "team"}:${data.bot_id ?? data.user_id ?? "bot"}`,
         secret: options.botToken,
-        metadata: { teamId: data.team_id, botId: data.bot_id, userId: data.user_id },
+        metadata: {
+          teamId: data.team_id,
+          botId: data.bot_id,
+          userId: data.user_id,
+          sharedBotToken: true,
+        },
       };
     },
     async verify(_binding, storedSecret) {
@@ -45,7 +51,9 @@ export function createSlackBotConnector(options: {
       return data.ok ? "active" : "revoked";
     },
     async revoke(_binding, storedSecret) {
-      if (!storedSecret) return;
+      // Slack bot tokens are shared workspace credentials; avoid revoking the entire workspace bot
+      // unless explicitly opted in via revokeSharedToken: true.
+      if (!options.revokeSharedToken || !storedSecret) return;
       const res = await fetchFn(`${baseUrl}/auth.revoke`, {
         method: "POST",
         headers: { Authorization: `Bearer ${storedSecret}` },

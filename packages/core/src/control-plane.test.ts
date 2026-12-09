@@ -165,4 +165,67 @@ describe("MapaeControlPlane", () => {
     await cp.revoke(agentB.record.mapaeId, { actorId: "usr_1" });
     assert.deepEqual(revokedBy, ["email-v1", "email-v2"]);
   });
+
+  it("rejects previous token versions after reissue and suspend/resume, and omits capability error from signed claims", async () => {
+    const registry = new ProviderRegistry()
+      .register(makeStubProvider("email", "email-v1"))
+      .register(makeStubProvider("phone", "phone-v1", { failProvision: true }));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+
+    const v1 = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email", "phone"],
+    });
+
+    // Signed token claims must not leak raw provider error text
+    const decodedPayload = JSON.parse(
+      Buffer.from(v1.token.split(".")[1], "base64url").toString("utf8"),
+    ) as { capabilitiesSnapshot: { phone?: { error?: string } } };
+    assert.equal(decodedPayload.capabilitiesSnapshot.phone?.error, undefined);
+
+    const v2 = await cp.reissue(v1.record.mapaeId, { actorId: "usr_1" });
+    assert.deepEqual(await cp.verify(v1.token), { valid: false, reason: "revoked" });
+    assert.equal((await cp.verify(v2.token)).valid, true);
+
+    await cp.suspend(v1.record.mapaeId, { actorId: "usr_1" });
+    const v3 = cp.resume(v1.record.mapaeId, { actorId: "usr_1" });
+    assert.deepEqual(await cp.verify(v2.token), { valid: false, reason: "revoked" });
+    assert.equal((await cp.verify(v3.token)).valid, true);
+  });
+
+  it("fails cleanly on revoke when original providerId is missing instead of calling another provider", async () => {
+    let wrongProviderCalled = false;
+    const v1 = makeStubProvider("email", "email-v1");
+    const v2: CapabilityProvider = {
+      ...makeStubProvider("email", "email-v2"),
+      async revoke(_id, binding) {
+        wrongProviderCalled = true;
+        return { ...binding, status: "revoked", updatedAt: new Date().toISOString() };
+      },
+    };
+
+    const cp1 = new MapaeControlPlane({
+      issuer: "https://mapae.test",
+      providers: new ProviderRegistry().register(v1),
+    });
+    const issued = await cp1.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      capabilities: ["email"],
+    });
+
+    // Simulate a registry that only has email-v2 (missing email-v1)
+    const { fanOutCapabilityAction } = await import("./index.js");
+    const fanOut = await fanOutCapabilityAction(
+      "revoke",
+      issued.record,
+      new ProviderRegistry().register(v2),
+    );
+    assert.equal(wrongProviderCalled, false);
+    assert.equal(fanOut.results[0].ok, false);
+    assert.match(fanOut.results[0].error ?? "", /email:email-v1/);
+  });
 });

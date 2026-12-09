@@ -187,6 +187,21 @@ export async function verifyMapaeToken(
     return { valid: false, reason: "malformed", detail: "Invalid base64url JSON encoding" };
   }
 
+  if (header.typ !== "mapae+jwt") {
+    return { valid: false, reason: "malformed", detail: `Invalid typ: ${String(header.typ ?? "")}` };
+  }
+
+  if (
+    typeof claims?.iss !== "string" ||
+    typeof claims?.sub !== "string" ||
+    typeof claims?.jti !== "string" ||
+    !Number.isFinite(claims?.ver) ||
+    !Number.isFinite(claims?.iat) ||
+    !Number.isFinite(claims?.exp)
+  ) {
+    return { valid: false, reason: "malformed", detail: "Missing or invalid required claims" };
+  }
+
   if (!isSupportedAlgorithm(header.alg)) {
     return { valid: false, reason: "unsupported_alg", detail: String(header.alg ?? "") };
   }
@@ -206,6 +221,14 @@ export async function verifyMapaeToken(
       reason: "unsupported_alg",
       detail: `Algorithm mismatch: token=${header.alg}, jwk=${jwk.alg}`,
     };
+  }
+
+  const validJwkShape =
+    header.alg === "EdDSA"
+      ? jwk.kty === "OKP" && jwk.crv === "Ed25519" && typeof jwk.x === "string" && jwk.x.length > 0
+      : jwk.kty === "AKP" && typeof jwk.pub === "string" && jwk.pub.length > 0;
+  if (!validJwkShape) {
+    return { valid: false, reason: "unsupported_alg", detail: "Malformed JWK for algorithm" };
   }
 
   let signatureValid = false;

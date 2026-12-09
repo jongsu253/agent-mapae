@@ -203,6 +203,15 @@ describe("SMTP+IMAP email provider", () => {
       identity: issued.record.identity,
     });
     assert.equal(plusBinding.externalRef, "bots+zero@agents.acme.example");
+
+    await assert.rejects(
+      () =>
+        catchAll.provision({
+          mapaeId: "mapae_other",
+          identity: { ...issued.record.identity, agentId: "agt_other" },
+        }),
+      /Email alias already assigned/,
+    );
   });
 
   it("propagates connectivity check errors", async () => {

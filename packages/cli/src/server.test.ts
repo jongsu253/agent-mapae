@@ -91,4 +91,89 @@ describe("Mapae HTTP Control Plane server", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+
+  it("enforces Bearer auth, body size limits, input validation, and sanitized 500 errors", async () => {
+    const { server } = createMapaeHttpServer({
+      issuer: "https://mapae.local",
+      apiKey: "admin-secret-123",
+      maxBodyBytes: 512,
+      maxWalletBudgetUsd: 500,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+
+    try {
+      const addr = server.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      // Public read/verify routes remain accessible
+      assert.equal((await fetch(`${baseUrl}/health`)).status, 200);
+      assert.equal((await fetch(`${baseUrl}/.well-known/jwks.json`)).status, 200);
+
+      // Management & audit routes reject missing or wrong Bearer token
+      const unauthIssue = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+        }),
+      });
+      assert.equal(unauthIssue.status, 401);
+      assert.equal((await fetch(`${baseUrl}/v1/audit`)).status, 401);
+
+      const authHeaders = {
+        "Content-Type": "application/json",
+        Authorization: "Bearer admin-secret-123",
+      };
+
+      // Rejects oversized body (413)
+      const hugeRes = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: "x".repeat(600) }),
+      });
+      assert.equal(hugeRes.status, 413);
+
+      // Rejects invalid ttlSeconds & excessive wallet budget (400)
+      const badTtl = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+          ttlSeconds: -5,
+        }),
+      });
+      assert.equal(badTtl.status, 400);
+
+      const badBudget = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+          capabilityConfigs: { wallet: { budgetUsd: 5000 } },
+        }),
+      });
+      assert.equal(badBudget.status, 400);
+
+      // Authorized issue succeeds
+      const okIssue = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+          capabilityConfigs: { wallet: { budgetUsd: 250 } },
+        }),
+      });
+      assert.equal(okIssue.status, 201);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

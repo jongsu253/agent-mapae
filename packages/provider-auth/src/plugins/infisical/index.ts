@@ -19,9 +19,10 @@ export function createInfisicalSecretVault(options: InfisicalSecretVaultOptions)
   const fetchFn = options.fetch ?? globalThis.fetch;
 
   let cachedToken: string | undefined;
+  let tokenExpiresAtMs = 0;
 
   async function getAccessToken(): Promise<string> {
-    if (cachedToken) {
+    if (cachedToken && Date.now() < tokenExpiresAtMs) {
       return cachedToken;
     }
     const res = await fetchFn(`${siteUrl}/api/v1/auth/universal-auth/login`, {
@@ -35,11 +36,13 @@ export function createInfisicalSecretVault(options: InfisicalSecretVaultOptions)
     if (!res.ok) {
       throw new Error(`Infisical Universal Auth login failed: ${await readHttpError(res)}`);
     }
-    const data = (await res.json()) as { accessToken?: string };
+    const data = (await res.json()) as { accessToken?: string; expiresIn?: number };
     if (!data.accessToken) {
       throw new Error("Infisical Universal Auth response missing accessToken");
     }
+    const ttlSeconds = typeof data.expiresIn === "number" && data.expiresIn > 60 ? data.expiresIn - 60 : 3000;
     cachedToken = data.accessToken;
+    tokenExpiresAtMs = Date.now() + ttlSeconds * 1000;
     return cachedToken;
   }
 
@@ -199,6 +202,38 @@ export function createInfisicalMachineIdentityConnector(
         throw new Error("Infisical create identity response missing id");
       }
 
+      const cleanupIdentity = async (): Promise<void> => {
+        try {
+          await fetchFn(`${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`, {
+            method: "DELETE",
+            headers: headers(),
+          });
+        } catch {
+          // Best-effort rollback on partial creation failure
+        }
+      };
+
+      const attachRes = await fetchFn(
+        `${siteUrl}/api/v1/auth/universal-auth/identities/${encodeURIComponent(identityId)}`,
+        {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            clientSecretTrustedIps: [{ ipAddress: "0.0.0.0/0" }],
+            accessTokenTrustedIps: [{ ipAddress: "0.0.0.0/0" }],
+            accessTokenTTL: 2592000,
+            accessTokenMaxTTL: 2592000,
+            accessTokenNumUsesLimit: 0,
+          }),
+        },
+      );
+      if (!attachRes.ok) {
+        await cleanupIdentity();
+        throw new Error(
+          `Infisical attach Universal Auth failed: ${await readHttpError(attachRes)}`,
+        );
+      }
+
       const secretRes = await fetchFn(
         `${siteUrl}/api/v1/auth/universal-auth/identities/${encodeURIComponent(identityId)}/client-secrets`,
         {
@@ -212,6 +247,7 @@ export function createInfisicalMachineIdentityConnector(
         },
       );
       if (!secretRes.ok) {
+        await cleanupIdentity();
         throw new Error(
           `Infisical create Universal Auth secret failed: ${await readHttpError(secretRes)}`,
         );
@@ -219,6 +255,7 @@ export function createInfisicalMachineIdentityConnector(
 
       const secretData = (await secretRes.json()) as { clientSecret?: string };
       if (!secretData.clientSecret) {
+        await cleanupIdentity();
         throw new Error("Infisical client-secrets response missing clientSecret");
       }
 
