@@ -6,6 +6,7 @@ import {
   verifyMapaeToken,
   type JwksDocument,
   type MapaeTokenClaims,
+  type SigningAlgorithm,
   type SigningKeyPair,
   type VerifyMapaeResult,
 } from "./crypto.js";
@@ -29,6 +30,7 @@ export interface MapaeControlPlaneOptions {
   readonly issuer: string;
   readonly providers?: ProviderRegistry;
   readonly defaultTtlSeconds?: number;
+  readonly signingAlgorithm?: SigningAlgorithm;
   readonly clock?: () => Date;
 }
 
@@ -74,6 +76,7 @@ export class MapaeControlPlane {
   private readonly issuer: string;
   private readonly registry: ProviderRegistry;
   private readonly defaultTtlSeconds: number;
+  private readonly defaultSigningAlgorithm: SigningAlgorithm;
   private readonly clock: () => Date;
 
   private readonly keys: SigningKeyPair[] = [];
@@ -84,9 +87,10 @@ export class MapaeControlPlane {
     this.issuer = options.issuer;
     this.registry = options.providers ?? new ProviderRegistry();
     this.defaultTtlSeconds = options.defaultTtlSeconds ?? 86400;
+    this.defaultSigningAlgorithm = options.signingAlgorithm ?? "EdDSA";
     this.clock = options.clock ?? (() => new Date());
 
-    this.keys.push(generateSigningKeyPair(undefined, this.clock()));
+    this.keys.push(generateSigningKeyPair(undefined, this.clock(), this.defaultSigningAlgorithm));
   }
 
   private getActiveSigningKey(): SigningKeyPair {
@@ -101,7 +105,7 @@ export class MapaeControlPlane {
     return exportJwks(this.keys);
   }
 
-  rotateSigningKey(actorId: string): SigningKeyPair {
+  rotateSigningKey(actorId: string, algorithm?: SigningAlgorithm): SigningKeyPair {
     const now = this.clock();
     const current = this.getActiveSigningKey();
     const idx = this.keys.findIndex((k) => k.kid === current.kid);
@@ -109,7 +113,8 @@ export class MapaeControlPlane {
       this.keys[idx] = { ...current, retiredAt: now.toISOString() };
     }
 
-    const nextKey = generateSigningKeyPair(undefined, now);
+    const nextAlg = algorithm ?? current.alg;
+    const nextKey = generateSigningKeyPair(undefined, now, nextAlg);
     this.keys.push(nextKey);
 
     this.recordAudit({
@@ -118,7 +123,7 @@ export class MapaeControlPlane {
       action: "key.rotated",
       actorId,
       timestamp: now.toISOString(),
-      detail: { previousKid: current.kid, newKid: nextKey.kid },
+      detail: { previousKid: current.kid, newKid: nextKey.kid, alg: nextAlg },
     });
 
     return nextKey;

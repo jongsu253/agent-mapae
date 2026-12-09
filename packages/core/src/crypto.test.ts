@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  MapaeControlPlane,
   exportJwks,
   generateSigningKeyPair,
   signMapaeToken,
@@ -115,5 +116,71 @@ describe("Ed25519 signing and offline JWKS verification", () => {
 
     const result = await verifyMapaeToken(tokenFromOldKey, { jwks, now });
     assert.equal(result.valid, true);
+  });
+});
+
+describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
+  it("generates AKP JWK, signs, verifies offline, and rejects tampered signatures", async () => {
+    const pqcKey = generateSigningKeyPair("kid_pqc_1", new Date("2026-12-09T00:00:00Z"), "ML-DSA-65");
+    assert.equal(pqcKey.alg, "ML-DSA-65");
+    assert.equal(pqcKey.publicJwk.kty, "AKP");
+    assert.equal(pqcKey.publicJwk.alg, "ML-DSA-65");
+
+    const jwks = exportJwks([pqcKey]);
+    const now = new Date("2026-12-09T00:05:00Z");
+    const token = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), pqcKey);
+
+    const verified = await verifyMapaeToken(token, {
+      jwks,
+      expectedIssuer: "https://mapae.example.com",
+      now,
+    });
+    assert.equal(verified.valid, true);
+    if (verified.valid) {
+      assert.equal(verified.kid, "kid_pqc_1");
+    }
+
+    const [h, p, s] = token.split(".");
+    const flippedSig = `${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`;
+    const tampered = await verifyMapaeToken(`${h}.${p}.${flippedSig}`, { jwks, now });
+    assert.deepEqual(tampered, { valid: false, reason: "invalid_signature" });
+  });
+
+  it("rejects algorithm confusion between EdDSA header and ML-DSA-65 JWK", async () => {
+    const pqcKey = generateSigningKeyPair("kid_pqc_1", new Date(), "ML-DSA-65");
+    const edKey = generateSigningKeyPair("kid_pqc_1", new Date(), "EdDSA");
+    const now = new Date();
+    const edTokenWithSameKid = signMapaeToken(makeClaims(Math.floor(now.getTime() / 1000)), edKey);
+
+    const result = await verifyMapaeToken(edTokenWithSameKid, {
+      jwks: exportJwks([pqcKey]),
+      now,
+    });
+    assert.equal(result.valid, false);
+    if (!result.valid) {
+      assert.equal(result.reason, "unsupported_alg");
+    }
+  });
+
+  it("supports live EdDSA to ML-DSA-65 key rotation in MapaeControlPlane", async () => {
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test" });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+    });
+
+    const pqcKey = cp.rotateSigningKey("usr_1", "ML-DSA-65");
+    assert.equal(pqcKey.alg, "ML-DSA-65");
+
+    const oldCheck = await cp.verify(issued.token);
+    assert.equal(oldCheck.valid, true);
+
+    const reissued = await cp.reissue(issued.record.mapaeId, { actorId: "usr_1" });
+    const newCheck = await cp.verify(reissued.token);
+    assert.equal(newCheck.valid, true);
+    if (newCheck.valid) {
+      assert.equal(newCheck.kid, pqcKey.kid);
+    }
   });
 });

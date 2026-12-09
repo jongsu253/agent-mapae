@@ -8,6 +8,8 @@ import {
 } from "node:crypto";
 import type { CapabilityBinding, CapabilityKind, Sponsor } from "./types.js";
 
+export type SigningAlgorithm = "EdDSA" | "ML-DSA-65";
+
 export interface Ed25519PublicJwk {
   readonly kty: "OKP";
   readonly crv: "Ed25519";
@@ -17,15 +19,26 @@ export interface Ed25519PublicJwk {
   readonly alg: "EdDSA";
 }
 
+export interface MlDsa65PublicJwk {
+  readonly kty: "AKP";
+  readonly alg: "ML-DSA-65";
+  readonly pub: string;
+  readonly kid: string;
+  readonly use: "sig";
+}
+
+export type PublicJwk = Ed25519PublicJwk | MlDsa65PublicJwk;
+
 export interface JwksDocument {
-  readonly keys: readonly Ed25519PublicJwk[];
+  readonly keys: readonly PublicJwk[];
 }
 
 export interface SigningKeyPair {
   readonly kid: string;
+  readonly alg: SigningAlgorithm;
   readonly publicKey: KeyObject;
   readonly privateKey: KeyObject;
-  readonly publicJwk: Ed25519PublicJwk;
+  readonly publicJwk: PublicJwk;
   readonly createdAt: string;
   readonly retiredAt?: string;
 }
@@ -73,13 +86,41 @@ function decodeBase64Url(input: string): Buffer {
   return Buffer.from(input, "base64url");
 }
 
+function isSupportedAlgorithm(alg: unknown): alg is SigningAlgorithm {
+  return alg === "EdDSA" || alg === "ML-DSA-65";
+}
+
 /**
- * Generates an Ed25519 key pair suitable for signing Mapae tokens and exporting as JWKS.
+ * Generates an Ed25519 or ML-DSA-65 key pair suitable for signing Mapae tokens and exporting as JWKS.
  */
 export function generateSigningKeyPair(
   kid: string = `key_${randomUUID().slice(0, 8)}`,
   now: Date = new Date(),
+  alg: SigningAlgorithm = "EdDSA",
 ): SigningKeyPair {
+  if (alg === "ML-DSA-65") {
+    const { publicKey, privateKey } = generateKeyPairSync("ml-dsa-65");
+    const exported = publicKey.export({ format: "jwk" }) as { pub?: string };
+    if (!exported.pub) {
+      throw new Error("Failed to export ML-DSA-65 public JWK");
+    }
+
+    return {
+      kid,
+      alg,
+      publicKey,
+      privateKey,
+      publicJwk: {
+        kty: "AKP",
+        alg: "ML-DSA-65",
+        pub: exported.pub,
+        kid,
+        use: "sig",
+      },
+      createdAt: now.toISOString(),
+    };
+  }
+
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const exported = publicKey.export({ format: "jwk" }) as { x?: string };
   if (!exported.x) {
@@ -88,6 +129,7 @@ export function generateSigningKeyPair(
 
   return {
     kid,
+    alg,
     publicKey,
     privateKey,
     publicJwk: {
@@ -110,7 +152,7 @@ export function exportJwks(keys: readonly SigningKeyPair[]): JwksDocument {
 
 export function signMapaeToken(claims: MapaeTokenClaims, signingKey: SigningKeyPair): string {
   const header = {
-    alg: "EdDSA",
+    alg: signingKey.alg,
     typ: "mapae+jwt",
     kid: signingKey.kid,
   };
@@ -145,7 +187,7 @@ export async function verifyMapaeToken(
     return { valid: false, reason: "malformed", detail: "Invalid base64url JSON encoding" };
   }
 
-  if (header.alg !== "EdDSA") {
+  if (!isSupportedAlgorithm(header.alg)) {
     return { valid: false, reason: "unsupported_alg", detail: String(header.alg ?? "") };
   }
 
@@ -158,12 +200,26 @@ export async function verifyMapaeToken(
     return { valid: false, reason: "unknown_kid", detail: `Unknown kid: ${header.kid}` };
   }
 
+  if (jwk.alg !== header.alg) {
+    return {
+      valid: false,
+      reason: "unsupported_alg",
+      detail: `Algorithm mismatch: token=${header.alg}, jwk=${jwk.alg}`,
+    };
+  }
+
   let signatureValid = false;
   try {
+    const keyInput = (
+      jwk.kty === "OKP"
+        ? { kty: "OKP", crv: "Ed25519", x: jwk.x }
+        : { kty: "AKP", alg: "ML-DSA-65", pub: jwk.pub }
+    ) as Parameters<typeof createPublicKey>[0] extends { key: infer K } ? K : never;
+
     const pubKey = createPublicKey({
-      key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x },
+      key: keyInput,
       format: "jwk",
-    });
+    } as Parameters<typeof createPublicKey>[0]);
     const signingInput = Buffer.from(`${encodedHeader}.${encodedPayload}`, "utf8");
     const sigBytes = decodeBase64Url(encodedSig);
     signatureValid = verify(null, signingInput, pubKey, sigBytes);
