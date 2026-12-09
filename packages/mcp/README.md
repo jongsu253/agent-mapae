@@ -1,0 +1,29 @@
+# @agent-mapae/mcp
+
+Holder-only stdio MCP (Model Context Protocol) server for **agent-mapae** ([root README](../../README.md)).
+
+## Security Boundary (Holder vs. Issuer)
+
+This MCP server exposes **strictly Holder-scoped tools** for an autonomous agent. Administrative actions (`issue`, `reissue`, `suspend`, `revoke`, budget changes) remain exclusively on the Control Plane so an agent cannot self-escalate privileges or alter its own limits.
+
+## Exposed Tools
+
+- `mapae_whoami` — Inspect the agent's own Mapae identity, sponsor, status, and non-secret capability summaries.
+- `mapae_present` — Retrieve the agent's active signed Mapae token for external presentation.
+- `mapae_verify` — Verify a peer agent's Mapae token against the Control Plane JWKS.
+- `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA TOTP code for a bound service without exposing the raw TOTP seed.
+
+## MCP Client Configuration (Demo Mode)
+
+```json
+{
+  "mcpServers": {
+    "agent-mapae": {
+      "command": "node",
+      "args": ["packages/mcp/dist/bin.js", "--demo"]
+    }
+  }
+}
+```
+
+For live environments, omit `--demo` and set `MAPAE_TOKEN` and `MAPAE_JWKS_URL` (or `MAPAE_SERVER_URL`).

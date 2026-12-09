@@ -1,0 +1,24 @@
+{
+  "name": "@agent-mapae/mcp",
+  "version": "0.0.1",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "agent-mapae-mcp": "./dist/bin.js"
+  },
+  "dependencies": {
+    "@agent-mapae/core": "workspace:*",
+    "@agent-mapae/provider-auth": "workspace:*",
+    "@agent-mapae/providers-mock": "workspace:*"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test dist/*.test.js"
+  }
+}

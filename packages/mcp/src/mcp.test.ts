@@ -1,0 +1,147 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
+import { MapaeControlPlane } from "@agent-mapae/core";
+import { AgentKeychain } from "@agent-mapae/provider-auth";
+import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
+import {
+  createControlPlaneHolderContext,
+  createMapaeMcpHandler,
+  startStdioMcpServer,
+} from "./index.js";
+
+describe("@agent-mapae/mcp Holder server", () => {
+  it("exposes strictly the 4 Holder tools and enforces revocation & secret isolation", async () => {
+    const cp = new MapaeControlPlane({
+      issuer: "https://mapae.test",
+      providers: createMockProviderRegistry(),
+    });
+    const keychain = new AgentKeychain(cp);
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1", domain: "acme.example" },
+      actorId: "usr_1",
+      capabilities: ["email", "wallet"],
+    });
+
+    const rawSeed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    await keychain.storeTotpSeed(issued.record.mapaeId, "github", rawSeed);
+
+    const holder = createControlPlaneHolderContext({
+      controlPlane: cp,
+      mapaeId: issued.record.mapaeId,
+      getToken: () => issued.token,
+      keychain,
+    });
+    const handle = createMapaeMcpHandler(holder);
+
+    const init = await handle({ jsonrpc: "2.0", id: 1, method: "initialize" });
+    assert.equal((init?.result as { serverInfo: { name: string } }).serverInfo.name, "agent-mapae-mcp");
+
+    const listed = await handle({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+    const toolNames = ((listed?.result as { tools: Array<{ name: string }> }).tools).map((t) => t.name);
+    assert.deepEqual(toolNames, ["mapae_whoami", "mapae_present", "mapae_verify", "mapae_get_totp"]);
+    assert.equal(toolNames.includes("mapae_issue"), false);
+    assert.equal(toolNames.includes("mapae_revoke"), false);
+
+    // Rejects unauthorized admin tool call
+    const adminCall = await handle({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: { name: "mapae_revoke", arguments: {} },
+    });
+    assert.equal(adminCall?.error?.code, -32601);
+
+    // whoami
+    const whoamiRes = await handle({
+      jsonrpc: "2.0",
+      id: 4,
+      method: "tools/call",
+      params: { name: "mapae_whoami", arguments: {} },
+    });
+    const whoamiText = (whoamiRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    assert.equal(whoamiText.includes(rawSeed), false);
+    assert.equal(JSON.parse(whoamiText).usable, true);
+
+    // present + verify
+    const presentRes = await handle({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "tools/call",
+      params: { name: "mapae_present", arguments: {} },
+    });
+    const presented = JSON.parse(
+      (presentRes?.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { token: string };
+    assert.equal(presented.token, issued.token);
+
+    const verifyRes = await handle({
+      jsonrpc: "2.0",
+      id: 6,
+      method: "tools/call",
+      params: { name: "mapae_verify", arguments: { token: presented.token } },
+    });
+    assert.equal(
+      JSON.parse((verifyRes?.result as { content: Array<{ text: string }> }).content[0].text).valid,
+      true,
+    );
+
+    // get_totp returns 6-digit code without leaking rawSeed
+    const totpRes = await handle({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "mapae_get_totp", arguments: { service: "github" } },
+    });
+    const totpText = (totpRes?.result as { content: Array<{ text: string }> }).content[0].text;
+    assert.equal(totpText.includes(rawSeed), false);
+    assert.match(JSON.parse(totpText).code, /^\d{6}$/);
+
+    // Revoking Mapae blocks both present and get_totp
+    await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
+    const postRevokePresent = await handle({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "mapae_present", arguments: {} },
+    });
+    assert.equal((postRevokePresent?.result as { isError?: boolean }).isError, true);
+
+    const postRevokeTotp = await handle({
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "mapae_get_totp", arguments: { service: "github" } },
+    });
+    assert.equal((postRevokeTotp?.result as { isError?: boolean }).isError, true);
+  });
+
+  it("frames JSON-RPC lines cleanly over stdio streams", async () => {
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test" });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+    });
+    const holder = createControlPlaneHolderContext({
+      controlPlane: cp,
+      mapaeId: issued.record.mapaeId,
+      getToken: () => issued.token,
+    });
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const lines: string[] = [];
+    output.on("data", (chunk) => lines.push(chunk.toString("utf8")));
+
+    const server = startStdioMcpServer(holder, { input, output });
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })}\n`);
+    await new Promise((r) => setTimeout(r, 20));
+    server.close();
+
+    const parsed = JSON.parse(lines.join("").trim()) as { id: number; result: Record<string, unknown> };
+    assert.equal(parsed.id, 1);
+    assert.deepEqual(parsed.result, {});
+  });
+});

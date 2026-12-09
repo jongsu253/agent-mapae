@@ -199,6 +199,18 @@ importers:
 
   packages/core: {}
 
+  packages/mcp:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+      '@agent-mapae/provider-auth':
+        specifier: workspace:*
+        version: link:../provider-auth
+      '@agent-mapae/providers-mock':
+        specifier: workspace:*
+        version: link:../providers-mock
+
   packages/provider-auth:
     dependencies:
       '@agent-mapae/core':
