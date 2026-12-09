@@ -1,0 +1,38 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { loadProvidersFromEnv } from "./env.js";
+
+describe("loadProvidersFromEnv", () => {
+  it("defaults to mock providers when no env vars are set", () => {
+    const { activeProviders } = loadProvidersFromEnv({});
+    assert.deepEqual(activeProviders, {
+      email: "mock-email",
+      phone: "mock-phone",
+      auth: "mock-auth",
+      wallet: "mock-wallet",
+      verification: "mock-verification",
+    });
+  });
+
+  it("loads coexisting email providers and activates the selected default", () => {
+    const { registry, activeProviders } = loadProvidersFromEnv({
+      RESEND_API_KEY: "re_test",
+      AGENTMAIL_API_KEY: "am_test",
+      MAPAE_EMAIL_PROVIDER: "agentmail",
+      MAPAE_VERIFICATION_PROVIDER: "dns-txt",
+    });
+
+    assert.equal(activeProviders.email, "agentmail");
+    assert.equal(activeProviders.verification, "dns-txt");
+    assert.equal(registry.has("email", "resend"), true);
+    assert.equal(registry.has("email", "agentmail"), true);
+    assert.equal(registry.has("email", "mock-email"), true);
+  });
+
+  it("throws a clear configuration error when selected provider lacks required env vars", () => {
+    assert.throws(
+      () => loadProvidersFromEnv({ MAPAE_WALLET_PROVIDER: "stripe-issuing" }),
+      /STRIPE_SECRET_KEY/,
+    );
+  });
+});

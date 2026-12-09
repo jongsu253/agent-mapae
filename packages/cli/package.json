@@ -8,7 +8,11 @@
   },
   "dependencies": {
     "@agent-mapae/core": "workspace:*",
+    "@agent-mapae/provider-auth": "workspace:*",
     "@agent-mapae/provider-email": "workspace:*",
+    "@agent-mapae/provider-phone": "workspace:*",
+    "@agent-mapae/provider-verification": "workspace:*",
+    "@agent-mapae/provider-wallet": "workspace:*",
     "@agent-mapae/providers-mock": "workspace:*"
   },
   "exports": {

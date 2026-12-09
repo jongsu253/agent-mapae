@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import type { SigningAlgorithm } from "@agent-mapae/core";
 import { runDemo } from "./demo.js";
+import { loadProvidersFromEnv } from "./env.js";
 import { createMapaeHttpServer } from "./server.js";
 
 const args = process.argv.slice(2);
@@ -32,9 +33,12 @@ if (command === "demo") {
   const pqc = args.includes("--pqc") || process.env.MAPAE_SIGNING_ALGORITHM === "ML-DSA-65";
   const signingAlgorithm: SigningAlgorithm = pqc ? "ML-DSA-65" : "EdDSA";
 
-  const { server } = createMapaeHttpServer({ issuer, signingAlgorithm });
+  const { registry, activeProviders } = loadProvidersFromEnv(process.env);
+  const { server } = createMapaeHttpServer({ issuer, signingAlgorithm, providers: registry });
   server.listen(port, host, () => {
-    console.log(`agent-mapae control plane listening on http://${host}:${port} (alg=${signingAlgorithm})`);
+    console.log(
+      `agent-mapae control plane listening on http://${host}:${port} (alg=${signingAlgorithm}, providers=${JSON.stringify(activeProviders)})`,
+    );
   });
 } else {
   console.error(`Unknown command: ${command}`);

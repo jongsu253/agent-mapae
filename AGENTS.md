@@ -50,3 +50,4 @@ pnpm check
 - **TypeScript ESM (`NodeNext`)**: All relative imports must include the `.js` extension (e.g., `import { ... } from "./types.js";`).
 - **Tests required**: Add or update `node:test` suites for all state transitions, cryptographic verification paths, and partial-failure / kill-switch edge cases.
 - **Repository hygiene**: Never commit secrets, credentials, or scratch/planning notes. Track roadmap items and design tasks in GitHub Issues and Milestones.
+- **Plugin & 3-tier documentation convention**: Place vendor/service adapters under `packages/provider-<kind>/src/plugins/<vendor>/{index.ts,README.md}`. Keep capability principles in `packages/provider-<kind>/README.md` with a concise plugin link table, and keep vendor links, env vars, and vendor constraints in the plugin's `README.md` without duplicating parent content.

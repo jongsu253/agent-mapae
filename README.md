@@ -21,12 +21,12 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 
 - [`packages/core`](packages/core) (`@agent-mapae/core`): Domain types, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, provider registry, and `MapaeControlPlane`.
 - [`packages/providers-mock`](packages/providers-mock) (`@agent-mapae/providers-mock`): Zero-config in-memory capability providers and end-to-end lifecycle tests.
-- [`packages/provider-email`](packages/provider-email) (`@agent-mapae/provider-email`): Reference email adapters for **Resend**, **AgentMail**, and **SMTP+IMAP** with portable custom-domain addressing.
-- [`packages/provider-verification`](packages/provider-verification) (`@agent-mapae/provider-verification`): **DNS TXT** organization domain verification (`_agent-mapae.<domain>`).
-- [`packages/provider-phone`](packages/provider-phone) (`@agent-mapae/provider-phone`): **Korea AI Tel** (`koreaaitel.com`) phone number provisioning adapter.
-- [`packages/provider-wallet`](packages/provider-wallet) (`@agent-mapae/provider-wallet`): **Stripe Issuing** virtual card & spending-controls wallet adapter.
-- [`packages/provider-auth`](packages/provider-auth) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service connectors (**GitHub App**, **Slack Bot**, **Linear App**, **Notion**, **Google Service Account**, **HashiCorp Vault**).
-- [`packages/cli`](packages/cli) (`@agent-mapae/cli`): Zero-config 3-minute quickstart demo and HTTP Control Plane server.
+- [`packages/provider-email`](packages/provider-email/README.md) (`@agent-mapae/provider-email`): Reference email adapters (**Resend**, **AgentMail**, **SMTP+IMAP**) with portable custom-domain addressing.
+- [`packages/provider-verification`](packages/provider-verification/README.md) (`@agent-mapae/provider-verification`): **DNS TXT** organization domain verification (`_agent-mapae.<domain>`).
+- [`packages/provider-phone`](packages/provider-phone/README.md) (`@agent-mapae/provider-phone`): **Korea AI Tel** phone number provisioning adapter.
+- [`packages/provider-wallet`](packages/provider-wallet/README.md) (`@agent-mapae/provider-wallet`): **Stripe Issuing** virtual card & spending-controls wallet adapter.
+- [`packages/provider-auth`](packages/provider-auth/README.md) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service / secrets plugins (**Infisical**, **HashiCorp Vault**, **GitHub**, **Slack**, **Linear**, **Notion**, **Google**).
+- [`packages/cli`](packages/cli) (`@agent-mapae/cli`): Zero-config 3-minute quickstart demo, `loadProvidersFromEnv`, and HTTP Control Plane server.
 
 ## Quickstart Demo & Server (Node >= 24)
 
@@ -50,8 +50,10 @@ Or build directly:
 
 ```bash
 docker build -t agent-mapae:local .
-docker run -p 3700:3700 agent-mapae:local
+docker run -p 3700:3700 --env-file .env.example agent-mapae:local
 ```
+
+See [`.env.example`](./.env.example) for all Control Plane and provider environment variables. Unconfigured capabilities automatically fall back to mock providers.
 
 Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
 

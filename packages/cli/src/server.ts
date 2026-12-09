@@ -56,11 +56,20 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
 } {
   const issuer = options.issuer ?? "https://mapae.example.org";
   const signingAlgorithm = options.signingAlgorithm ?? "EdDSA";
+  const providers = options.providers ?? createMockProviderRegistry();
   const controlPlane = new MapaeControlPlane({
     issuer,
     signingAlgorithm,
-    providers: options.providers ?? createMockProviderRegistry(),
+    providers,
   });
+
+  const activeProviders = {
+    email: providers.get("email")?.providerId ?? "none",
+    phone: providers.get("phone")?.providerId ?? "none",
+    auth: providers.get("auth")?.providerId ?? "none",
+    wallet: providers.get("wallet")?.providerId ?? "none",
+    verification: providers.get("verification")?.providerId ?? "none",
+  };
 
   const server = createServer(async (req, res) => {
     try {
@@ -69,7 +78,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       const pathname = parsedUrl.pathname;
 
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { status: "ok", issuer, signingAlgorithm });
+        sendJson(res, 200, { status: "ok", issuer, signingAlgorithm, providers: activeProviders });
         return;
       }
 

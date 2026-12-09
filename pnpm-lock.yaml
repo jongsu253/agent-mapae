@@ -178,9 +178,21 @@ importers:
       '@agent-mapae/core':
         specifier: workspace:*
         version: link:../core
+      '@agent-mapae/provider-auth':
+        specifier: workspace:*
+        version: link:../provider-auth
       '@agent-mapae/provider-email':
         specifier: workspace:*
         version: link:../provider-email
+      '@agent-mapae/provider-phone':
+        specifier: workspace:*
+        version: link:../provider-phone
+      '@agent-mapae/provider-verification':
+        specifier: workspace:*
+        version: link:../provider-verification
+      '@agent-mapae/provider-wallet':
+        specifier: workspace:*
+        version: link:../provider-wallet
       '@agent-mapae/providers-mock':
         specifier: workspace:*
         version: link:../providers-mock
