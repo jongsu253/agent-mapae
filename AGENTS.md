@@ -34,7 +34,8 @@ Inspired by the Joseon-era *Mapae* medallion, an agent receives a single verifia
 - `packages/provider-phone` (`@agent-mapae/provider-phone`) — Korea AI Tel (`koreaaitel.com`) phone provisioning adapter.
 - `packages/provider-wallet` (`@agent-mapae/provider-wallet`) — Stripe Issuing virtual card & spending-controls wallet adapter.
 - `packages/provider-auth` (`@agent-mapae/provider-auth`) — `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service connectors (`GitHub`, `Slack`, `Linear`, `Notion`, `Google`, `HashiCorp Vault`).
-- `packages/cli` (`@agent-mapae/cli`) — Zero-config quickstart demo (`pnpm demo`, `pnpm demo:pqc`) and HTTP Control Plane server (`pnpm serve`).
+- `packages/mcp` (`@agent-mapae/mcp`) — Holder-only stdio MCP server (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
+- `packages/cli` (`@agent-mapae/cli`) — Zero-config quickstart demo (`pnpm demo`, `pnpm demo:pqc`), Holder CLI (`whoami`, `verify`, `otp`), and HTTP Control Plane server (`pnpm serve`).
 
 ## Commands & Completion Gate
 

@@ -26,7 +26,9 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 - [`packages/provider-phone`](packages/provider-phone/README.md) (`@agent-mapae/provider-phone`): Enterprise/AI telecom number allocation and release (reference plugin: `Korea AI Tel`).
 - [`packages/provider-wallet`](packages/provider-wallet/README.md) (`@agent-mapae/provider-wallet`): Delegated spending limits, virtual card issuance, and freeze/cancel controls (reference plugin: `Stripe Issuing`).
 - [`packages/provider-auth`](packages/provider-auth/README.md) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and external service identity connectors (reference plugins: `Infisical`, `HashiCorp Vault`, `GitHub`, `Slack`, `Linear`, `Notion`, `Google`).
-- [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
+- [`packages/mcp`](packages/mcp/README.md) (`@agent-mapae/mcp`): Holder-only stdio MCP server exposing strictly non-admin agent tools (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
+- [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, Holder CLI (`whoami`, `verify`, `otp`), `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
+- [`skills/agent-mapae/SKILL.md`](skills/agent-mapae/SKILL.md): Agent skill guide for using Mapae via MCP, CLI, or `createMapaeFetch`.
 
 ## Quickstart Demo & Server (Node >= 24)
 
@@ -62,6 +64,14 @@ See [`.env.example`](./.env.example) for all Control Plane and provider environm
 - **Reference / experimental adapters**: External vendor plugins (`Resend`, `AgentMail`, `Korea AI Tel`, `Stripe Issuing`, `Infisical`, etc.) are reference adapters illustrating the `CapabilityProvider` contract — verify vendor API behavior against your target account before production deployment.
 
 Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
+
+## Agent Holder Surfaces
+
+Autonomous agents consume an issued Mapae through strictly **Holder-scoped** interfaces (separate from Issuer/Admin lifecycle controls):
+
+1. **MCP Server** ([`packages/mcp`](packages/mcp/README.md)): Connect any MCP client via `node packages/mcp/dist/bin.js --demo` (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
+2. **Holder CLI & Skill** ([`packages/cli`](packages/cli/README.md), [`SKILL.md`](skills/agent-mapae/SKILL.md)): `agent-mapae whoami`, `agent-mapae verify <token> --jwks <path-or-url>`, `agent-mapae otp <service>`.
+3. **HTTP Transport Helpers** ([`packages/core`](packages/core/README.md)): Use `createMapaeFetch({ getToken })` to attach `Authorization: Mapae <token>` automatically, and `verifyMapaeRequest(headers, { jwks })` on receiving services.
 
 ## Quick Example
 
