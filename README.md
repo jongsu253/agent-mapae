@@ -19,14 +19,14 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 
 ## Workspace Layout
 
-- [`packages/core`](packages/core) (`@agent-mapae/core`): Domain types, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, provider registry, and `MapaeControlPlane`.
-- [`packages/providers-mock`](packages/providers-mock) (`@agent-mapae/providers-mock`): Zero-config in-memory capability providers and end-to-end lifecycle tests.
-- [`packages/provider-email`](packages/provider-email/README.md) (`@agent-mapae/provider-email`): Reference email adapters (**Resend**, **AgentMail**, **SMTP+IMAP**) with portable custom-domain addressing.
-- [`packages/provider-verification`](packages/provider-verification/README.md) (`@agent-mapae/provider-verification`): **DNS TXT** organization domain verification (`_agent-mapae.<domain>`).
-- [`packages/provider-phone`](packages/provider-phone/README.md) (`@agent-mapae/provider-phone`): **Korea AI Tel** phone number provisioning adapter.
-- [`packages/provider-wallet`](packages/provider-wallet/README.md) (`@agent-mapae/provider-wallet`): **Stripe Issuing** virtual card & spending-controls wallet adapter.
-- [`packages/provider-auth`](packages/provider-auth/README.md) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and developer service / secrets plugins (**Infisical**, **HashiCorp Vault**, **GitHub**, **Slack**, **Linear**, **Notion**, **Google**).
-- [`packages/cli`](packages/cli) (`@agent-mapae/cli`): Zero-config 3-minute quickstart demo, `loadProvidersFromEnv`, and HTTP Control Plane server.
+- [`packages/core`](packages/core/README.md) (`@agent-mapae/core`): Control Plane source of truth — domain model, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, and multi-provider `ProviderRegistry`.
+- [`packages/providers-mock`](packages/providers-mock/README.md) (`@agent-mapae/providers-mock`): Zero-config in-memory capability providers with failure injection for local demos and E2E tests.
+- [`packages/provider-email`](packages/provider-email/README.md) (`@agent-mapae/provider-email`): Domain-portable agent email provisioning and lifecycle routing (reference plugins: `Resend`, `AgentMail`, `SMTP+IMAP`).
+- [`packages/provider-verification`](packages/provider-verification/README.md) (`@agent-mapae/provider-verification`): Sponsoring organization ownership verification (reference plugin: `DNS TXT`).
+- [`packages/provider-phone`](packages/provider-phone/README.md) (`@agent-mapae/provider-phone`): Enterprise/AI telecom number allocation and release (reference plugin: `Korea AI Tel`).
+- [`packages/provider-wallet`](packages/provider-wallet/README.md) (`@agent-mapae/provider-wallet`): Delegated spending limits, virtual card issuance, and freeze/cancel controls (reference plugin: `Stripe Issuing`).
+- [`packages/provider-auth`](packages/provider-auth/README.md) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and external service identity connectors (reference plugins: `Infisical`, `HashiCorp Vault`, `GitHub`, `Slack`, `Linear`, `Notion`, `Google`).
+- [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
 
 ## Quickstart Demo & Server (Node >= 24)
 
@@ -64,6 +64,8 @@ See [`.env.example`](./.env.example) for all Control Plane and provider environm
 Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
 
 ## Quick Example
+
+> Note: Workspace packages are currently consumed directly from this repository workspace (`pnpm install && pnpm build`) prior to npm publication.
 
 ```ts
 import { MapaeControlPlane, verifyMapaeToken } from "@agent-mapae/core";

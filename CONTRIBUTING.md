@@ -46,6 +46,14 @@ export function createCustomProvider(): CapabilityProvider {
 2. **Idempotent `revoke`**: Treat already-deleted remote resources (`404`) as successful revocation so kill-switch fan-out converges cleanly.
 3. **Minimal dependencies**: Prefer Node.js 24+ built-ins (`fetch`, `node:crypto`, `node:dns/promises`) and inject `fetch` or DNS resolvers for deterministic unit tests.
 
+## Plugin Layout & 3-Tier Documentation
+
+Place new vendor/service adapters under `packages/provider-<kind>/src/plugins/<vendor>/{index.ts,README.md}`:
+
+- **Root `README.md`**: Project overview, role-first package map, and quickstart commands.
+- **Capability `packages/provider-<kind>/README.md`**: Capability principles, security invariants, and a table linking to its plugins.
+- **Plugin `src/plugins/<vendor>/README.md`**: Vendor overview, official docs links, required env vars, and vendor-specific constraints (no duplication of parent docs).
+
 ## Pull Request Checklist
 
 ```bash
