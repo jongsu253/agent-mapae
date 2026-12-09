@@ -20,6 +20,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "node --test dist/*.test.js",
-    "demo": "node dist/bin.js demo"
+    "demo": "node dist/bin.js demo",
+    "serve": "node dist/bin.js serve"
   }
 }

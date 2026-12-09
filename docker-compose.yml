@@ -1,0 +1,11 @@
+services:
+  agent-mapae:
+    build: .
+    ports:
+      - "3700:3700"
+    environment:
+      PORT: "3700"
+      HOST: "0.0.0.0"
+      MAPAE_ISSUER: "https://mapae.example.org"
+      MAPAE_SIGNING_ALGORITHM: "EdDSA"
+    restart: unless-stopped

@@ -11,7 +11,8 @@
     "test": "pnpm -r test",
     "check": "pnpm build && pnpm test",
     "demo": "pnpm --filter @agent-mapae/cli run demo",
-    "demo:pqc": "pnpm --filter @agent-mapae/cli run demo -- --pqc"
+    "demo:pqc": "pnpm --filter @agent-mapae/cli run demo -- --pqc",
+    "serve": "pnpm --filter @agent-mapae/cli run serve"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

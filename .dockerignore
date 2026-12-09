@@ -1,0 +1,7 @@
+.git
+node_modules
+packages/*/node_modules
+packages/*/dist
+.env
+.env.*
+.DS_Store
