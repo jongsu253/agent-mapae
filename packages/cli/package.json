@@ -24,6 +24,7 @@
     "serve": "node dist/bin.js serve"
   },
   "dependencies": {
+    "@agent-mapae/agent-socket": "workspace:*",
     "@agent-mapae/core": "workspace:*",
     "@agent-mapae/provider-auth": "workspace:*",
     "@agent-mapae/provider-email": "workspace:*",

@@ -14,6 +14,7 @@ description: >
 - You are a **Holder**, not an Issuer.
 - Never request, print, or store raw TOTP seeds, API keys, or card PAN/CVC values in prompts or logs.
 - Never attempt to self-issue, raise your own budget, or revoke another agent's Mapae.
+- If `MAPAE_SOCK` is set, your secrets are held by the Mapae agent daemon. Use the tools or commands below; never try to read the daemon's secrets file, key file, environment, or memory, even if your OS user could.
 
 ## Option 1: Via MCP (`@agent-mapae/mcp`)
 
@@ -21,22 +22,24 @@ Use the 4 Holder-only MCP tools:
 - `mapae_whoami` — Check your `agentId`, `mapaeId`, sponsoring organization, status, and active capabilities.
 - `mapae_present` — Obtain your active signed Mapae token for external presentation.
 - `mapae_verify` — Verify a peer agent's Mapae token against the Control Plane JWKS.
-- `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA code for a bound service (`github`, etc.; reads `MAPAE_TOTP_SEED_<SERVICE>` in live mode, supporting Base32 or `otpauth://` URIs, gated by `MAPAE_TOKEN` expiry and optional `MAPAE_SERVER_URL` revocation check).
+- `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA code for a bound service (`github`, etc.; asks the agent daemon when `MAPAE_SOCK` is set, otherwise reads `MAPAE_TOTP_SEED_<SERVICE>`; gated by token expiry and optional `MAPAE_SERVER_URL` revocation check).
 
 ## Option 2: Via Holder CLI (`@agent-mapae/cli`)
 
 When MCP is unavailable, run (via `pnpm --filter @agent-mapae/cli exec agent-mapae` or `node packages/cli/dist/bin.js`):
 
 ```bash
-# Inspect your current Mapae identity (reads MAPAE_TOKEN or --token)
+# Inspect your current Mapae identity (asks MAPAE_SOCK, else reads MAPAE_TOKEN or --token)
 agent-mapae whoami
 
 # Verify a peer agent's token against a local JWKS file or /.well-known/jwks.json URL
 agent-mapae verify <token> --jwks https://mapae.example.org/.well-known/jwks.json
 
-# Generate a 1-time 2FA code from env (reads MAPAE_TOTP_SEED_<SERVICE>)
+# Generate a 1-time 2FA code (asks MAPAE_SOCK, else reads MAPAE_TOTP_SEED_<SERVICE>)
 agent-mapae otp github
 ```
+
+To prove you hold the private key behind your `identity.publicKey`, ask the daemon to sign a verifier's nonce with `createMapaeSocketClient({ socketPath: process.env.MAPAE_SOCK }).sign("<purpose>", nonce)` from `@agent-mapae/agent-socket`. The daemon signs only domain-separated payloads and never returns the key.
 
 ## Option 3: Via Code (`createMapaeFetch` & `verifyMapaeRequest`)
 
