@@ -1,4 +1,10 @@
-import { createPublicKey, verify as verifySignature, type KeyObject } from "node:crypto";
+import { verify as verifySignature, type KeyObject } from "node:crypto";
+import {
+  boundAgentPublicKey,
+  formatAgentPublicKey,
+  parseAgentPublicKey,
+  type MapaeTokenClaims,
+} from "@agent-mapae/core";
 
 /** Environment variable that carries the daemon's Unix socket path to agent-side processes. */
 export const MAPAE_SOCK_ENV = "MAPAE_SOCK";
@@ -127,26 +133,7 @@ export function buildAgentSignaturePayload(context: string, data: Uint8Array): B
   ]);
 }
 
-/** Formats an Ed25519 public key in the `ed25519:<x>` form `IssueMapaeRequest.publicKey` accepts. */
-export function formatAgentPublicKey(publicKey: KeyObject): string {
-  if (publicKey.asymmetricKeyType !== "ed25519") {
-    throw new Error("Agent key must be Ed25519");
-  }
-  const jwk = publicKey.export({ format: "jwk" }) as { x?: string };
-  if (!jwk.x) {
-    throw new Error("Agent public key could not be exported");
-  }
-  return `ed25519:${jwk.x}`;
-}
-
-/** Parses an `ed25519:<x>` agent public key string into a KeyObject. */
-export function parseAgentPublicKey(publicKey: string): KeyObject {
-  const match = /^ed25519:([A-Za-z0-9_-]{43})$/.exec(publicKey);
-  if (!match) {
-    throw new Error("Agent public key must have the form ed25519:<base64url x>");
-  }
-  return createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: match[1] }, format: "jwk" });
-}
+export { formatAgentPublicKey, parseAgentPublicKey };
 
 /**
  * Verifies an agent proof-of-possession signature produced by the daemon's `sign` op
@@ -167,4 +154,26 @@ export function verifyAgentSignature(input: {
   }
   const payload = buildAgentSignaturePayload(input.context, input.data);
   return verifySignature(null, payload, key, Buffer.from(input.signature, "base64url"));
+}
+
+/**
+ * Checks that a peer holds the agent key the issuer bound into its Mapae token (`cnf`).
+ * Pass `claims` only from a successful `verifyMapaeToken` / `verifyMapaeAgentCard` result, and
+ * `data` as a fresh, single-use challenge the verifier chose; returns `false` when the token has no
+ * bound key.
+ */
+export function verifyMapaePossession(input: {
+  readonly claims: MapaeTokenClaims;
+  readonly context: string;
+  readonly data: Uint8Array;
+  readonly signature: string;
+}): boolean {
+  const publicKey = boundAgentPublicKey(input.claims);
+  if (!publicKey) return false;
+  return verifyAgentSignature({
+    publicKey,
+    context: input.context,
+    data: input.data,
+    signature: input.signature,
+  });
 }

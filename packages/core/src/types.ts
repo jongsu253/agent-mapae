@@ -19,7 +19,11 @@ export interface Sponsor {
 export interface AgentIdentity {
   readonly agentId: string;
   readonly name: string;
-  readonly publicKey: string;
+  /**
+   * Agent-held Ed25519 public key (`ed25519:<x>`), present only when the agent supplied it at issuance.
+   * The issuer binds it into every token as the `cnf` claim.
+   */
+  readonly publicKey?: string;
   readonly sponsor: Sponsor;
   readonly createdAt: string;
 }

@@ -5,6 +5,7 @@ import {
   A2A_LEGACY_AGENT_CARD_PATH,
   InvalidTransitionError,
   MapaeControlPlane,
+  agentPublicKeyToJwk,
   buildMapaeAgentCard,
   isMapaeUsable,
   type CapabilityKind,
@@ -182,6 +183,13 @@ function validateWalletBudget(
 function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetUsd: number): void {
   if (!body.name || !body.sponsor || !body.actorId) {
     throw new HttpError(400, "Missing required fields: name, sponsor, actorId");
+  }
+  if (body.publicKey !== undefined) {
+    try {
+      agentPublicKeyToJwk(body.publicKey);
+    } catch {
+      throw new HttpError(400, "publicKey must have the form ed25519:<base64url x>");
+    }
   }
   validateTtlSeconds(body.ttlSeconds);
   validateCapabilityList(body.capabilities, "capabilities");

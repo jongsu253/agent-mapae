@@ -1,5 +1,6 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
+  agentPublicKeyToJwk,
   exportJwks,
   generateSigningKeyPair,
   signMapaeToken,
@@ -32,6 +33,7 @@ export interface MapaeControlPlaneOptions {
 export interface IssueMapaeRequest {
   readonly agentId?: string;
   readonly name: string;
+  /** Agent-held Ed25519 public key (`ed25519:<x>`); bound into tokens as `cnf`. Omit for a Mapae without key binding. */
   readonly publicKey?: string;
   readonly sponsor: Sponsor;
   readonly actorId: string;
@@ -130,18 +132,14 @@ export class MapaeControlPlane {
     const mapaeId = `mapae_${randomUUID().slice(0, 12)}`;
     const agentId = request.agentId ?? `agt_${randomUUID().slice(0, 12)}`;
 
-    const publicKey =
-      request.publicKey ??
-      (() => {
-        const pair = generateKeyPairSync("ed25519");
-        const jwk = pair.publicKey.export({ format: "jwk" }) as { x?: string };
-        return `ed25519:${jwk.x ?? ""}`;
-      })();
+    if (request.publicKey !== undefined) {
+      agentPublicKeyToJwk(request.publicKey);
+    }
 
     const identity: AgentIdentity = {
       agentId,
       name: request.name,
-      publicKey,
+      ...(request.publicKey === undefined ? {} : { publicKey: request.publicKey }),
       sponsor: request.sponsor,
       createdAt: nowIso,
     };
@@ -505,6 +503,9 @@ export class MapaeControlPlane {
       name: record.identity.name,
       sponsorSnapshot: record.identity.sponsor,
       capabilitiesSnapshot: sanitizedCapabilities,
+      ...(record.identity.publicKey === undefined
+        ? {}
+        : { cnf: { jwk: agentPublicKeyToJwk(record.identity.publicKey) } }),
     };
 
     return signMapaeToken(claims, this.getActiveSigningKey());

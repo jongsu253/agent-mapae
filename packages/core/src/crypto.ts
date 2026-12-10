@@ -43,6 +43,49 @@ export interface SigningKeyPair {
   readonly retiredAt?: string;
 }
 
+/** Agent public key as a JWK, carried in the token's `cnf` claim (RFC 7800). */
+export interface AgentPublicJwk {
+  readonly kty: "OKP";
+  readonly crv: "Ed25519";
+  readonly x: string;
+}
+
+const AGENT_PUBLIC_KEY_PATTERN = /^ed25519:([A-Za-z0-9_-]{43})$/;
+
+/** Formats an Ed25519 public key in the `ed25519:<x>` form `IssueMapaeRequest.publicKey` accepts. */
+export function formatAgentPublicKey(publicKey: KeyObject): string {
+  if (publicKey.asymmetricKeyType !== "ed25519") {
+    throw new Error("Agent key must be Ed25519");
+  }
+  const jwk = publicKey.export({ format: "jwk" }) as { x?: string };
+  if (!jwk.x) {
+    throw new Error("Agent public key could not be exported");
+  }
+  return `ed25519:${jwk.x}`;
+}
+
+/** Converts an `ed25519:<x>` agent public key to its JWK; throws when the string is malformed. */
+export function agentPublicKeyToJwk(publicKey: string): AgentPublicJwk {
+  const match = AGENT_PUBLIC_KEY_PATTERN.exec(publicKey);
+  if (!match) {
+    throw new Error("Agent public key must have the form ed25519:<base64url x>");
+  }
+  return { kty: "OKP", crv: "Ed25519", x: match[1] };
+}
+
+/** Parses an `ed25519:<x>` agent public key string into a KeyObject. */
+export function parseAgentPublicKey(publicKey: string): KeyObject {
+  return createPublicKey({ key: { ...agentPublicKeyToJwk(publicKey) }, format: "jwk" });
+}
+
+/**
+ * The agent key the issuer bound into a token (`ed25519:<x>`), or `undefined` when the Mapae has none.
+ * Read it only from claims returned by a successful verification.
+ */
+export function boundAgentPublicKey(claims: MapaeTokenClaims): string | undefined {
+  return claims.cnf ? `ed25519:${claims.cnf.jwk.x}` : undefined;
+}
+
 export interface MapaeTokenClaims {
   readonly iss: string;
   readonly sub: string;
@@ -53,6 +96,8 @@ export interface MapaeTokenClaims {
   readonly name: string;
   readonly sponsorSnapshot: Sponsor;
   readonly capabilitiesSnapshot: Readonly<Partial<Record<CapabilityKind, CapabilityBinding>>>;
+  /** Confirmation key (RFC 7800): the agent's own public key, present when the agent supplied one. */
+  readonly cnf?: { readonly jwk: AgentPublicJwk };
 }
 
 export interface VerifyMapaeOptions {
@@ -84,6 +129,18 @@ function encodeBase64Url(input: Buffer | string): string {
 
 function decodeBase64Url(input: string): Buffer {
   return Buffer.from(input, "base64url");
+}
+
+function isAgentPublicJwk(value: unknown): value is AgentPublicJwk {
+  const jwk = value as Partial<AgentPublicJwk> | null;
+  return (
+    typeof jwk === "object" &&
+    jwk !== null &&
+    jwk.kty === "OKP" &&
+    jwk.crv === "Ed25519" &&
+    typeof jwk.x === "string" &&
+    AGENT_PUBLIC_KEY_PATTERN.test(`ed25519:${jwk.x}`)
+  );
 }
 
 function isSupportedAlgorithm(alg: unknown): alg is SigningAlgorithm {
@@ -204,6 +261,13 @@ export async function verifyMapaeToken(
     !Number.isFinite(claims?.exp)
   ) {
     return { valid: false, reason: "malformed", detail: "Missing or invalid required claims" };
+  }
+
+  if (
+    claims.cnf !== undefined &&
+    !isAgentPublicJwk((claims.cnf as { jwk?: unknown } | null)?.jwk)
+  ) {
+    return { valid: false, reason: "malformed", detail: "Invalid cnf claim" };
   }
 
   if (!isSupportedAlgorithm(header.alg)) {

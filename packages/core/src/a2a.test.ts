@@ -1,11 +1,13 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import {
   MAPAE_A2A_EXTENSION_URI,
   MapaeControlPlane,
   ProviderRegistry,
   buildMapaeAgentCard,
   buildMapaeAgentCardExtension,
+  formatAgentPublicKey,
   verifyMapaeAgentCard,
   type A2aAgentCard,
   type CapabilityProvider,
@@ -57,7 +59,11 @@ const emailWithMetadata: CapabilityProvider = {
   },
 };
 
-async function setup(clock: () => Date = () => new Date()) {
+function agentKey(): string {
+  return formatAgentPublicKey(generateKeyPairSync("ed25519").publicKey);
+}
+
+async function setup(clock: () => Date = () => new Date(), publicKey?: string) {
   const providers = new ProviderRegistry();
   providers.register(emailWithMetadata);
   const cp = new MapaeControlPlane({ issuer: ISSUER, providers, clock });
@@ -66,6 +72,7 @@ async function setup(clock: () => Date = () => new Date()) {
     sponsor: { organizationId: "org_1", sponsorId: "usr_1", domain: "acme.example" },
     actorId: "usr_1",
     capabilities: ["email"],
+    publicKey,
   });
   const card = buildMapaeAgentCard(issued.record, BASE, {
     issuer: ISSUER,
@@ -119,7 +126,6 @@ describe("buildMapaeAgentCard", () => {
       sponsor: { organizationId: "org_1", sponsorId: "usr_1", domain: "acme.example" },
       algorithms: ["EdDSA"],
       expiresAt: issued.record.expiresAt,
-      publicKey: issued.record.identity.publicKey,
       tokenType: "mapae+jwt",
       presentation: { header: "Authorization", scheme: "Mapae" },
     });
@@ -201,12 +207,18 @@ describe("verifyMapaeAgentCard", () => {
       sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
       actorId: "usr_1",
     });
-    const otherAgent = await verifyMapaeAgentCard(card, other.token, { fetch: jwksFetch });
+    const otherAgent = await verifyMapaeAgentCard(card, other.token, {
+      trustedIssuers: [ISSUER],
+      fetch: jwksFetch,
+    });
     assert.ok(!otherAgent.valid);
     assert.equal(otherAgent.reason, "card_mismatch");
 
     const otherMapae = withParams(card, { mapaeId: "mapae_other" });
-    const mismatch = await verifyMapaeAgentCard(otherMapae, issued.token, { fetch: jwksFetch });
+    const mismatch = await verifyMapaeAgentCard(otherMapae, issued.token, {
+      trustedIssuers: [ISSUER],
+      fetch: jwksFetch,
+    });
     assert.ok(!mismatch.valid);
     assert.equal(mismatch.reason, "card_mismatch");
   });
@@ -219,11 +231,19 @@ describe("verifyMapaeAgentCard", () => {
       algorithms: ["EdDSA"],
     });
 
-    const stale = await verifyMapaeAgentCard(card, issued.token, { fetch: jwksFetch });
+    const stale = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
+      fetch: jwksFetch,
+    });
     assert.ok(!stale.valid);
     assert.equal(stale.reason, "card_mismatch");
     assert.equal(
-      (await verifyMapaeAgentCard(card, reissued.token, { fetch: jwksFetch })).valid,
+      (
+        await verifyMapaeAgentCard(card, reissued.token, {
+          trustedIssuers: [ISSUER],
+          fetch: jwksFetch,
+        })
+      ).valid,
       true,
     );
   });
@@ -237,7 +257,10 @@ describe("verifyMapaeAgentCard", () => {
       sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
       actorId: "usr_1",
     });
-    const result = await verifyMapaeAgentCard(card, rogueIssued.token, { jwks: rogue.getJwks() });
+    const result = await verifyMapaeAgentCard(card, rogueIssued.token, {
+      trustedIssuers: [ISSUER],
+      jwks: rogue.getJwks(),
+    });
     assert.ok(!result.valid);
     assert.equal(result.reason, "issuer_mismatch");
   });
@@ -264,7 +287,10 @@ describe("verifyMapaeAgentCard", () => {
       issuer: "http://mapae.test",
       jwksUri: "http://mapae.test/.well-known/jwks.json",
     });
-    const insecure = await verifyMapaeAgentCard(httpCard, issued.token, { fetch: jwksFetch });
+    const insecure = await verifyMapaeAgentCard(httpCard, issued.token, {
+      trustedIssuers: ["http://mapae.test"],
+      fetch: jwksFetch,
+    });
     assert.ok(!insecure.valid);
     assert.equal(insecure.reason, "insecure_jwks_uri");
 
@@ -280,7 +306,10 @@ describe("verifyMapaeAgentCard", () => {
       issuer: "http://127.0.0.1:3700",
       jwksUri: "http://127.0.0.1:3700/.well-known/jwks.json",
     });
-    const loopbackDenied = await verifyMapaeAgentCard(loopback, issued.token, { fetch: jwksFetch });
+    const loopbackDenied = await verifyMapaeAgentCard(loopback, issued.token, {
+      trustedIssuers: ["http://127.0.0.1:3700"],
+      fetch: jwksFetch,
+    });
     assert.ok(!loopbackDenied.valid);
     assert.equal(loopbackDenied.reason, "insecure_jwks_uri");
   });
@@ -288,6 +317,7 @@ describe("verifyMapaeAgentCard", () => {
   it("bounds the JWKS response size and reports fetch failures", async () => {
     const { issued, card } = await setup();
     const huge = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
       maxJwksBytes: 32,
       fetch: async () => new Response(JSON.stringify({ keys: [], pad: "x".repeat(100) })),
     });
@@ -295,12 +325,14 @@ describe("verifyMapaeAgentCard", () => {
     assert.equal(huge.reason, "jwks_unavailable");
 
     const notFound = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
       fetch: async () => new Response("nope", { status: 404 }),
     });
     assert.ok(!notFound.valid);
     assert.equal(notFound.reason, "jwks_unavailable");
 
     const notJwks = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
       fetch: async () => Response.json({ hello: "world" }),
     });
     assert.ok(!notJwks.valid);
@@ -336,7 +368,10 @@ describe("verifyMapaeAgentCard", () => {
       ],
     ];
     for (const [input, reason] of cases) {
-      const result = await verifyMapaeAgentCard(input, issued.token, { jwks: { keys: [] } });
+      const result = await verifyMapaeAgentCard(input, issued.token, {
+        trustedIssuers: [ISSUER],
+        jwks: { keys: [] },
+      });
       assert.ok(!result.valid);
       assert.equal(result.reason, reason, JSON.stringify(input)?.slice(0, 80));
     }
@@ -355,9 +390,105 @@ describe("verifyMapaeAgentCard", () => {
       algorithms: ["EdDSA"],
     });
     const result = await verifyMapaeAgentCard(card, localIssued.token, {
+      trustedIssuers: [localIssuer],
       allowLoopbackHttp: true,
       fetch: async () => Response.json(local.getJwks()),
     });
     assert.equal(result.valid, true);
+  });
+
+  it("requires trustedIssuers: a missing or empty list rejects every card", async () => {
+    const { issued, card, jwksFetch } = await setup();
+    const missing = await verifyMapaeAgentCard(card, issued.token, {
+      fetch: jwksFetch,
+    } as never);
+    assert.ok(!missing.valid);
+    assert.equal(missing.reason, "untrusted_issuer");
+
+    const empty = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [],
+      fetch: jwksFetch,
+    });
+    assert.ok(!empty.valid);
+    assert.equal(empty.reason, "untrusted_issuer");
+  });
+});
+
+describe("agent key binding", () => {
+  it("binds an agent-supplied key into the token and the card", async () => {
+    const key = agentKey();
+    const { issued, card, jwksFetch } = await setup(undefined, key);
+    assert.equal(issued.record.identity.publicKey, key);
+    assert.equal(mapaeParams(card).publicKey, key);
+
+    const result = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
+      requireBoundKey: true,
+      fetch: jwksFetch,
+    });
+    assert.ok(result.valid);
+    assert.deepEqual(result.claims.cnf, { jwk: { kty: "OKP", crv: "Ed25519", x: key.slice(8) } });
+  });
+
+  it("issues without a key binding when the agent supplies no key", async () => {
+    const { issued, card, jwksFetch } = await setup();
+    assert.equal(issued.record.identity.publicKey, undefined);
+    assert.equal("publicKey" in mapaeParams(card), false);
+
+    const allowed = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
+      fetch: jwksFetch,
+    });
+    assert.ok(allowed.valid);
+    assert.equal(allowed.claims.cnf, undefined);
+
+    const required = await verifyMapaeAgentCard(card, issued.token, {
+      trustedIssuers: [ISSUER],
+      requireBoundKey: true,
+      fetch: jwksFetch,
+    });
+    assert.ok(!required.valid);
+    assert.equal(required.reason, "key_not_bound");
+  });
+
+  it("rejects a card whose publicKey differs from the key bound in the token", async () => {
+    const bound = await setup(undefined, agentKey());
+    const swapped = await verifyMapaeAgentCard(
+      withParams(bound.card, { publicKey: agentKey() }),
+      bound.issued.token,
+      { trustedIssuers: [ISSUER], fetch: bound.jwksFetch },
+    );
+    assert.ok(!swapped.valid);
+    assert.equal(swapped.reason, "card_mismatch");
+
+    const unbound = await setup();
+    const claimed = await verifyMapaeAgentCard(
+      withParams(unbound.card, { publicKey: agentKey() }),
+      unbound.issued.token,
+      { trustedIssuers: [ISSUER], fetch: unbound.jwksFetch },
+    );
+    assert.ok(!claimed.valid);
+    assert.equal(claimed.reason, "card_mismatch");
+
+    const malformed = await verifyMapaeAgentCard(
+      withParams(unbound.card, { publicKey: "ed25519:short" }),
+      unbound.issued.token,
+      { trustedIssuers: [ISSUER], fetch: unbound.jwksFetch },
+    );
+    assert.ok(!malformed.valid);
+    assert.equal(malformed.reason, "malformed_card");
+  });
+
+  it("refuses to issue with a malformed agent public key", async () => {
+    const cp = new MapaeControlPlane({ issuer: ISSUER });
+    await assert.rejects(
+      cp.issue({
+        name: "Zero",
+        publicKey: "rsa:abc",
+        sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+        actorId: "usr_1",
+      }),
+      /ed25519:<base64url x>/,
+    );
   });
 });

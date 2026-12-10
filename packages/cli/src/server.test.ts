@@ -187,6 +187,18 @@ describe("Mapae HTTP Control Plane server", () => {
       });
       assert.equal(badBudget.status, 400);
 
+      const badPublicKey = await fetch(`${baseUrl}/v1/mapae`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+          publicKey: "ed25519:not-a-key",
+        }),
+      });
+      assert.equal(badPublicKey.status, 400);
+
       // Authorized issue succeeds
       const okIssue = await fetch(`${baseUrl}/v1/mapae`, {
         method: "POST",

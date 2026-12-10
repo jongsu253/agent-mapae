@@ -1,4 +1,6 @@
 import {
+  agentPublicKeyToJwk,
+  boundAgentPublicKey,
   verifyMapaeToken,
   type JwksDocument,
   type MapaeTokenClaims,
@@ -99,7 +101,8 @@ export type MapaeAgentCardParams = {
   readonly sponsor: Sponsor;
   readonly algorithms: readonly SigningAlgorithm[];
   readonly expiresAt?: string;
-  readonly publicKey: string;
+  /** Agent key the issuer bound into the token (`cnf`); absent when the Mapae has no key binding. */
+  readonly publicKey?: string;
   readonly tokenType: "mapae+jwt";
   readonly presentation: { readonly header: "Authorization"; readonly scheme: "Mapae" };
 };
@@ -148,7 +151,7 @@ export function buildMapaeAgentCardExtension(
     },
     algorithms: [...new Set(options.algorithms)],
     ...(record.expiresAt === undefined ? {} : { expiresAt: record.expiresAt }),
-    publicKey: record.identity.publicKey,
+    ...(record.identity.publicKey === undefined ? {} : { publicKey: record.identity.publicKey }),
     tokenType: "mapae+jwt",
     presentation: { header: "Authorization", scheme: "Mapae" },
   };
@@ -190,10 +193,12 @@ export function buildMapaeAgentCard(
 
 export interface VerifyMapaeAgentCardOptions {
   /**
-   * Issuers the verifier trusts. When set, a card naming any other issuer is rejected before any
-   * network call. Without it, a valid result only proves the token matches the keys the card points to.
+   * Issuers the verifier trusts (required). Identity rests on a third party the verifier chose, so a
+   * card naming any other issuer is rejected before any network call; an empty list rejects every card.
    */
-  readonly trustedIssuers?: readonly string[];
+  readonly trustedIssuers: readonly string[];
+  /** Rejects a Mapae whose token carries no issuer-bound agent key (`cnf`). Defaults to `false`. */
+  readonly requireBoundKey?: boolean;
   /** Pre-resolved JWKS (for example a cached or pinned document); skips the network fetch. */
   readonly jwks?: JwksDocument;
   readonly fetch?: FetchLike;
@@ -225,6 +230,7 @@ export type VerifyMapaeAgentCardResult =
         | "insecure_jwks_uri"
         | "jwks_unavailable"
         | "card_mismatch"
+        | "key_not_bound"
         | TokenFailureReason;
       readonly detail?: string;
     };
@@ -240,6 +246,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
+}
+
+function isAgentPublicKey(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  try {
+    agentPublicKeyToJwk(value);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function parseCardParams(card: unknown): MapaeAgentCardParams | Failure {
@@ -283,7 +299,7 @@ function parseCardParams(card: unknown): MapaeAgentCardParams | Failure {
     !isNonEmptyString(p.sponsor.sponsorId) ||
     !Array.isArray(p.algorithms) ||
     !p.algorithms.every((alg) => typeof alg === "string" && SUPPORTED_ALGORITHMS.has(alg)) ||
-    typeof p.publicKey !== "string"
+    (p.publicKey !== undefined && !isAgentPublicKey(p.publicKey))
   ) {
     return { valid: false, reason: "malformed_card", detail: "Invalid Mapae extension params" };
   }
@@ -394,20 +410,27 @@ async function fetchJwks(
 
 /**
  * Verifies a Mapae token a peer presented against the peer's A2A Agent Card: extracts the Mapae
- * extension, resolves the issuer JWKS (HTTPS, same origin as the issuer, bounded size), verifies the
- * token, and checks that its issuer, subject, mapaeId, and version match what the card claims.
+ * extension, rejects issuers outside `trustedIssuers`, resolves the issuer JWKS (HTTPS, same origin as
+ * the issuer, bounded size), verifies the token, and checks that its issuer, subject, mapaeId, version,
+ * and bound agent key match what the card claims. A valid result proves the token, not that the peer
+ * holds the agent key: check that with a signature over a fresh challenge
+ * (`verifyMapaePossession` in `@agent-mapae/agent-socket`).
  */
 export async function verifyMapaeAgentCard(
   card: unknown,
   token: string,
-  options: VerifyMapaeAgentCardOptions = {},
+  options: VerifyMapaeAgentCardOptions,
 ): Promise<VerifyMapaeAgentCardResult> {
   const params = parseCardParams(card);
   if ("valid" in params) {
     return params;
   }
 
-  if (options.trustedIssuers && !options.trustedIssuers.includes(params.issuer)) {
+  const trustedIssuers = options?.trustedIssuers as readonly string[] | undefined;
+  if (!Array.isArray(trustedIssuers)) {
+    return { valid: false, reason: "untrusted_issuer", detail: "trustedIssuers is required" };
+  }
+  if (!trustedIssuers.includes(params.issuer)) {
     return {
       valid: false,
       reason: "untrusted_issuer",
@@ -455,6 +478,22 @@ export async function verifyMapaeAgentCard(
       valid: false,
       reason: "card_mismatch",
       detail: `Token version ${claims.ver} is older than card version ${params.version}`,
+    };
+  }
+
+  const boundKey = boundAgentPublicKey(claims);
+  if (options.requireBoundKey && !boundKey) {
+    return {
+      valid: false,
+      reason: "key_not_bound",
+      detail: "Token carries no issuer-bound agent key",
+    };
+  }
+  if (params.publicKey !== boundKey) {
+    return {
+      valid: false,
+      reason: "card_mismatch",
+      detail: "Card publicKey differs from the agent key bound in the token",
     };
   }
 
