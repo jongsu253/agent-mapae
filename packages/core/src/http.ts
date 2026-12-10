@@ -2,7 +2,6 @@ import { verifyMapaeToken, type VerifyMapaeOptions, type VerifyMapaeResult } fro
 import {
   MAPAE_PROOF_HEADER,
   createMapaeProof,
-  mapaeProofUrl,
   verifyMapaeProof,
   type MapaeProofClaims,
   type MapaeProofFailureReason,
@@ -99,7 +98,7 @@ export function createMapaeFetch(options: MapaeFetchOptions): FetchLike {
       }
     }
 
-    const token = await options.getToken();
+    const token = (await options.getToken()).trim();
     const headers = new Headers(input instanceof Request ? input.headers : undefined);
     if (init?.headers) {
       new Headers(init.headers).forEach((value, key) => {
@@ -173,6 +172,46 @@ export function extractMapaeToken(
   return token;
 }
 
+function configuredOrigins(origin: string | readonly string[]): string[] {
+  const list = typeof origin === "string" ? [origin] : [...origin];
+  if (list.length === 0) {
+    throw new TypeError("verifyMapaeRequest: origin is required");
+  }
+  return list.map((o) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(o);
+    } catch {
+      throw new TypeError(`verifyMapaeRequest: origin must be an absolute URL, got ${o}`);
+    }
+    if (parsed.origin === "null") {
+      throw new TypeError(`verifyMapaeRequest: origin must be http(s), got ${o}`);
+    }
+    return parsed.origin;
+  });
+}
+
+/**
+ * The request target's path and query exactly as the service will route on it. Absolute-form
+ * targets are reduced to their path. Targets that URL parsing would rewrite (dot segments,
+ * unescaped characters) are refused, so the proof covers the same path the router sees.
+ */
+function requestPathAndQuery(url: string): string {
+  const target = url.split("#")[0];
+  const raw = target.startsWith("/")
+    ? target
+    : target.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/, "");
+  if (!raw.startsWith("/")) {
+    throw new Error("Request target must be a path or an absolute URL");
+  }
+  const parsed = new URL(`http://request.invalid${raw}`);
+  const normalized = `${parsed.pathname}${parsed.search}`;
+  if (normalized !== raw) {
+    throw new Error("Request target is not in normalized form");
+  }
+  return normalized;
+}
+
 /**
  * Verifies an incoming request's Mapae token against a public JWKS document and, when the token
  * is bound to an agent key, its single-use `Mapae-Proof`.
@@ -181,6 +220,14 @@ export async function verifyMapaeRequest(
   request: MapaeHttpRequest,
   options: VerifyMapaeRequestOptions,
 ): Promise<VerifyMapaeRequestResult> {
+  const origins = configuredOrigins(options.origin);
+  const skew = options.maxProofSkewSeconds;
+  if (
+    (skew !== undefined && (!Number.isFinite(skew) || skew <= 0)) ||
+    (options.now !== undefined && !Number.isFinite(options.now.getTime()))
+  ) {
+    throw new TypeError("verifyMapaeRequest: maxProofSkewSeconds must be positive and now finite");
+  }
   const scheme = options.scheme ?? "Mapae";
   const token = extractMapaeToken(request.headers, scheme);
   if (!token) {
@@ -206,13 +253,11 @@ export async function verifyMapaeRequest(
   if (proofs.length > 1) {
     return { valid: false, reason: "invalid_proof", detail: "More than one proof header" };
   }
-  const origins = typeof options.origin === "string" ? [options.origin] : options.origin;
   let pathAndQuery: string;
   try {
-    const target = new URL(request.url, "http://request.invalid");
-    pathAndQuery = `${target.pathname}${target.search}`;
-  } catch {
-    return { valid: false, reason: "proof_mismatch", detail: "Unparseable request URL" };
+    pathAndQuery = requestPathAndQuery(request.url);
+  } catch (err) {
+    return { valid: false, reason: "proof_mismatch", detail: (err as Error).message };
   }
   const result = await verifyMapaeProof({
     proof: proofs[0],
@@ -220,9 +265,7 @@ export async function verifyMapaeRequest(
     claims: verified.claims,
     method: request.method,
     // Concatenate rather than resolve, so a path like `//host/x` cannot replace the origin.
-    expectedUrls: origins.map((origin) =>
-      mapaeProofUrl(`${new URL(origin).origin}${pathAndQuery}`),
-    ),
+    expectedUrls: origins.map((origin) => `${origin}${pathAndQuery}`),
     replayStore: options.replayStore,
     now: options.now,
     maxSkewSeconds: options.maxProofSkewSeconds,

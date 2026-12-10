@@ -50,11 +50,11 @@ A verifier checks, in order, and answers a failure with `401` and `WWW-Authentic
 1. The token verifies as before (signature, expiry, issuer, revocation). A token without `cnf` is accepted without a proof, unless the service requires a bound key (`key_not_bound`).
 2. Exactly one `Mapae-Proof` header is present (`proof_required`).
 3. It parses and its signature matches the token's `cnf` key (`invalid_proof`).
-4. `htm`, `htu` and `ath` match the request's method, URL and token (`proof_mismatch`). The URL is built from the service's own configured origin plus the request's path and query, never from the `Host` header, so a service that received a proof cannot forward it to another service under the original host name.
+4. `htm`, `htu` and `ath` match the request's method, URL and token (`proof_mismatch`). The URL is built from the service's own configured origin plus the request's raw path and query, never from the `Host` header, so a service that received a proof cannot forward it to another service under the original host name. A request target that URL parsing would rewrite (dot segments such as `/a/../b`, unescaped characters) is refused, so the proof covers the same path the router acts on.
 5. `iat` is within ±60 seconds of the verifier's clock (`proof_stale`; configurable).
-6. The pair (bound key, `jti`) has not been seen; it is then remembered until `iat` + 60 seconds (`proof_replayed`). Only proofs that passed every earlier check are remembered.
+6. The pair (bound key, `jti`) has not been seen; it is then remembered for three times the accepted skew (180 seconds by default), which outlasts the acceptance window plus clock offsets between verifier instances (`proof_replayed`). Only proofs that passed every earlier check are remembered.
 
-A token with `cnf` always requires a proof; a verifier cannot opt out. Clients must sign every request anew, including retries, and must not follow redirects with a proof, since it covers only the original URL.
+`verifyMapaeRequest` always requires a proof for a token with `cnf`; it has no option to skip it. Token-only checks (`verifyMapaeToken`, `verifyMapaeAgentCard`, `POST /v1/verify`, the MCP `mapae_verify` tool) prove the token, not that the presenter holds the agent key. An invalid `origin`, `maxProofSkewSeconds` or `now` throws instead of weakening the checks. Clients must sign every request anew, including retries, and must not follow redirects with a proof, since it covers only the original URL.
 
 ### Usage
 
@@ -77,7 +77,7 @@ if (!result.valid) {
 }
 ```
 
-`createMapaeFetch` throws before sending when the token has a bound key and no `sign` is given. `MapaeReplayStore.remember(key, expiresAt)` must record and report a previous record atomically; for several service instances, back it with a shared store (for example Redis `SET key 1 NX PXAT expiresAt`).
+`createMapaeFetch` throws before sending when the token has a bound key and no `sign` is given. `MapaeReplayStore.remember(key, ttlMs)` must record the key for `ttlMs` of the store's own clock and report a previous record atomically; for several service instances, back it with a shared store (for example Redis `SET key 1 NX PX ttlMs`).
 
 ## A2A Mapae Extension (v1)
 

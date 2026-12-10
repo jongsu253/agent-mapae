@@ -57,19 +57,21 @@ async function setup(options: { bound?: boolean } = {}) {
     sent.push({ url: String(input), init });
     return new Response("ok");
   };
-  const mapaeFetch = createMapaeFetch({
+  const fetchOptions = {
     getToken: () => issued.token,
     sign: signerFor(agentKey.privateKey),
     fetch: mockFetch,
     clock: () => new Date(nowMs),
-  });
+  };
+  const mapaeFetch = createMapaeFetch(fetchOptions);
 
   /** Sends through createMapaeFetch and returns what the server would see (Node-style path URL). */
   async function send(
     url: string,
     init?: RequestInit,
+    at?: Date,
   ): Promise<MapaeHttpRequest & { headers: Headers }> {
-    await mapaeFetch(url, init);
+    await (at ? createMapaeFetch({ ...fetchOptions, clock: () => at }) : mapaeFetch)(url, init);
     const last = sent.at(-1)!;
     const parsed = new URL(last.url);
     return {
@@ -198,13 +200,21 @@ describe("Mapae request proofs", () => {
     assert.equal(await reason(req), "valid");
   });
 
-  it("does not let a path starting with // replace the configured origin", async () => {
+  it("binds the proof to the raw path the router sees", async () => {
     const t = await setup();
-    const req = await t.send("https://evil.example/x");
-    assert.equal(
-      (await verifyMapaeRequest({ ...req, url: "//evil.example/x" }, t.verifyOptions())).valid,
-      false,
-    );
+    const reason = async (r: MapaeHttpRequest) => {
+      const res = await verifyMapaeRequest(r, t.verifyOptions());
+      return res.valid ? "valid" : res.reason;
+    };
+    const proofForX = await t.send(`${ORIGIN}/x`);
+    for (const url of ["/admin/../x", "/admin/%2e%2e/x", "/./x", "//evil.example/x"]) {
+      assert.equal(await reason({ ...proofForX, url }), "proof_mismatch", url);
+    }
+    const foreign = await t.send("https://evil.example/x");
+    assert.equal(await reason({ ...foreign, url: "//evil.example/x" }), "proof_mismatch");
+    // A legitimate path with an empty segment verifies.
+    const doubleSlash = await t.send(`${ORIGIN}//x`);
+    assert.equal(await reason(doubleSlash), "valid");
   });
 
   it("accepts any of several configured origins", async () => {
@@ -290,13 +300,75 @@ describe("Mapae request proofs", () => {
 });
 
 describe("createMemoryReplayStore", () => {
-  it("remembers a key until it expires", () => {
+  it("remembers a key for its ttl on the store's own clock", () => {
     let now = 0;
     const store = createMemoryReplayStore({ now: () => now });
     assert.equal(store.remember("k", 5_000), true);
+    now = 4_999;
     assert.equal(store.remember("k", 5_000), false);
     now = 5_000;
-    assert.equal(store.remember("k", 10_000), true);
-    assert.equal(store.remember("other", 10_000), true);
+    assert.equal(store.remember("k", 5_000), true);
+    assert.equal(store.remember("other", 5_000), true);
+  });
+});
+
+describe("verifyMapaeRequest configuration and edge cases", () => {
+  it("keeps rejecting a replay at the edge of the window and with a pinned now", async () => {
+    const t = await setup();
+    const req = await t.send(`${ORIGIN}/a`);
+    assert.equal((await verifyMapaeRequest(req, t.verifyOptions())).valid, true);
+    t.advance(60);
+    const edge = await verifyMapaeRequest(req, t.verifyOptions());
+    assert.equal(edge.valid ? "valid" : edge.reason, "proof_replayed");
+
+    // A pinned verifier clock with the default wall-clock store still blocks replays.
+    const pinned = { now: NOW, replayStore: createMemoryReplayStore() };
+    const fresh = await t.send(`${ORIGIN}/b`, undefined, NOW);
+    assert.equal((await verifyMapaeRequest(fresh, t.verifyOptions(pinned))).valid, true);
+    const again = await verifyMapaeRequest(fresh, t.verifyOptions(pinned));
+    assert.equal(again.valid ? "valid" : again.reason, "proof_replayed");
+  });
+
+  it("fails closed on invalid skew, clock or origin, for keyless tokens too", async () => {
+    const t = await setup();
+    const req = await t.send(`${ORIGIN}/a`);
+    await assert.rejects(
+      verifyMapaeRequest(req, t.verifyOptions({ maxProofSkewSeconds: Number.NaN })),
+      /maxProofSkewSeconds/,
+    );
+    await assert.rejects(
+      verifyMapaeRequest(req, t.verifyOptions({ now: new Date(Number.NaN) })),
+      /finite/,
+    );
+    const keyless = await setup({ bound: false });
+    const keylessReq = await keyless.send(`${ORIGIN}/a`);
+    await assert.rejects(
+      verifyMapaeRequest(keylessReq, keyless.verifyOptions({ origin: "peer.example.com" })),
+      /absolute URL/,
+    );
+    await assert.rejects(
+      verifyMapaeRequest(keylessReq, keyless.verifyOptions({ maxProofSkewSeconds: 0 })),
+      /maxProofSkewSeconds/,
+    );
+  });
+
+  it("trims a token read with surrounding whitespace before hashing it", async () => {
+    const t = await setup();
+    let seen: Headers | undefined;
+    const mapaeFetch = createMapaeFetch({
+      getToken: () => `${t.issued.token}\n`,
+      sign: signerFor(t.agentKey.privateKey),
+      clock: () => NOW,
+      fetch: async (_input, init) => {
+        seen = new Headers(init?.headers);
+        return new Response("ok");
+      },
+    });
+    await mapaeFetch(`${ORIGIN}/a`);
+    const res = await verifyMapaeRequest(
+      { method: "GET", url: "/a", headers: seen! },
+      t.verifyOptions(),
+    );
+    assert.equal(res.valid, true);
   });
 });

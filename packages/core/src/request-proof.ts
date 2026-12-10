@@ -11,6 +11,9 @@ export const MAPAE_PROOF_CONTEXT = "http-request";
 /** Default accepted distance, in seconds, between a proof's `iat` and the verifier's clock. */
 export const DEFAULT_MAPAE_PROOF_SKEW_SECONDS = 60;
 
+/** How long, in multiples of the accepted skew, a verifier remembers an accepted proof. */
+export const MAPAE_PROOF_REPLAY_TTL_SKEWS = 3;
+
 /** Upper bound for a `Mapae-Proof` header value, in bytes. */
 export const MAX_MAPAE_PROOF_BYTES = 8 * 1024;
 
@@ -41,12 +44,12 @@ export type MapaeProofSigner = (
 ) => Promise<{ readonly signature: string }> | { readonly signature: string };
 
 /**
- * Remembers proofs a verifier has accepted. `remember` must atomically record `key` until
- * `expiresAt` (epoch milliseconds) and return `false` when the key was already recorded and has
- * not expired. Every verifier instance behind one origin must share the same store.
+ * Remembers proofs a verifier has accepted. `remember` must atomically record `key` for `ttlMs`
+ * milliseconds of the store's own clock and return `false` when the key is already recorded.
+ * Every verifier instance behind one origin must share the same store.
  */
 export interface MapaeReplayStore {
-  remember(key: string, expiresAt: number): boolean | Promise<boolean>;
+  remember(key: string, ttlMs: number): boolean | Promise<boolean>;
 }
 
 export type MapaeProofFailureReason =
@@ -97,7 +100,7 @@ export async function createMapaeProof(input: {
 
 /**
  * In-process replay store for a single verifier instance. Services running more than one
- * instance need a shared store (for example Redis `SET key 1 NX PXAT expiresAt`).
+ * instance need a shared store (for example Redis `SET key 1 NX PX ttlMs`).
  */
 export function createMemoryReplayStore(
   options: { readonly now?: () => number } = {},
@@ -106,7 +109,7 @@ export function createMemoryReplayStore(
   const seen = new Map<string, number>();
   let nextSweep = 0;
   return {
-    remember(key, expiresAt) {
+    remember(key, ttlMs) {
       const current = now();
       if (current >= nextSweep) {
         for (const [k, exp] of seen) {
@@ -116,7 +119,7 @@ export function createMemoryReplayStore(
       }
       const existing = seen.get(key);
       if (existing !== undefined && existing > current) return false;
-      seen.set(key, expiresAt);
+      seen.set(key, current + ttlMs);
       return true;
     },
   };
@@ -214,13 +217,18 @@ export async function verifyMapaeProof(input: {
 
   const skew = input.maxSkewSeconds ?? DEFAULT_MAPAE_PROOF_SKEW_SECONDS;
   const nowSeconds = (input.now ?? new Date()).getTime() / 1000;
+  if (!Number.isFinite(skew) || skew <= 0 || !Number.isFinite(nowSeconds)) {
+    throw new TypeError("maxSkewSeconds and now must be finite, and maxSkewSeconds positive");
+  }
   if (Math.abs(nowSeconds - claims.iat) > skew) {
     return { valid: false, reason: "proof_stale", detail: `Proof iat is outside ±${skew}s` };
   }
 
+  // Accepted iat spans 2×skew of verifier time; one more skew covers clock offsets between
+  // verifier instances and the store.
   const fresh = await input.replayStore.remember(
     `${boundKey}:${claims.jti}`,
-    (claims.iat + skew) * 1000,
+    MAPAE_PROOF_REPLAY_TTL_SKEWS * skew * 1000,
   );
   if (!fresh) {
     return { valid: false, reason: "proof_replayed", detail: "Proof was already used" };
