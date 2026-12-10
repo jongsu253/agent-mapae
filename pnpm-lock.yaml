@@ -185,8 +185,20 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.11)(@vitest/coverage-v8@5.1.2)(vite@8.4.2(@types/node@26.6.11))
 
+  packages/agent-socket:
+    dependencies:
+      '@agent-mapae/core':
+        specifier: workspace:*
+        version: link:../core
+      '@agent-mapae/provider-auth':
+        specifier: workspace:*
+        version: link:../provider-auth
+
   packages/cli:
     dependencies:
+      '@agent-mapae/agent-socket':
+        specifier: workspace:*
+        version: link:../agent-socket
       '@agent-mapae/core':
         specifier: workspace:*
         version: link:../core
@@ -213,6 +225,9 @@ importers:
 
   packages/mcp:
     dependencies:
+      '@agent-mapae/agent-socket':
+        specifier: workspace:*
+        version: link:../agent-socket
       '@agent-mapae/core':
         specifier: workspace:*
         version: link:../core

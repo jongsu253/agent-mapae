@@ -1,6 +1,8 @@
 #!/usr/bin/env node
+import { createMapaeSocketClient, generateAgentKeyFile } from "@agent-mapae/agent-socket";
 import { MapaeControlPlane, ProviderRegistry, type SigningAlgorithm } from "@agent-mapae/core";
 import { AgentKeychain } from "@agent-mapae/provider-auth";
+import { runAgentDaemon } from "./agent.js";
 import { runDemo } from "./demo.js";
 import { loadProvidersFromEnv } from "./env.js";
 import { runOtp, runVerify, runWhoami } from "./holder.js";
@@ -25,6 +27,11 @@ if (args.includes("--help") || args.includes("-h")) {
   console.log("  agent-mapae whoami [--token <jwt>]");
   console.log("  agent-mapae verify <token> --jwks <path-or-url> [--issuer <url>]");
   console.log("  agent-mapae otp <service> [--env <VAR_NAME>]");
+  console.log("  agent-mapae agent [--sock <path>]");
+  console.log("  agent-mapae agent keygen --out <path>");
+  console.log("");
+  console.log("When MAPAE_SOCK is set, whoami and otp ask the Mapae agent daemon instead of");
+  console.log("reading MAPAE_TOKEN / MAPAE_TOTP_SEED_<SERVICE> (explicit --token / --env win).");
   process.exit(0);
 }
 
@@ -84,9 +91,16 @@ if (command === "demo") {
     );
   });
 } else if (command === "whoami") {
-  const token = readFlagValue("--token") ?? process.env.MAPAE_TOKEN;
+  const explicitToken = readFlagValue("--token");
+  const socketPath = process.env.MAPAE_SOCK;
+  if (!explicitToken && socketPath) {
+    const summary = await createMapaeSocketClient({ socketPath }).whoami();
+    console.log(JSON.stringify(summary, null, 2));
+    process.exit(0);
+  }
+  const token = explicitToken ?? process.env.MAPAE_TOKEN;
   if (!token) {
-    console.error("Missing Mapae token: pass --token <jwt> or set MAPAE_TOKEN");
+    console.error("Missing Mapae token: pass --token <jwt>, set MAPAE_SOCK, or set MAPAE_TOKEN");
     process.exit(1);
   }
   const summary = runWhoami(token);
@@ -115,8 +129,48 @@ if (command === "demo") {
     console.error("Usage: agent-mapae otp <service> [--env <VAR_NAME>]");
     process.exit(1);
   }
-  const otp = runOtp({ service, envVarName: readFlagValue("--env") });
+  const envVarName = readFlagValue("--env");
+  const socketPath = process.env.MAPAE_SOCK;
+  const otp =
+    !envVarName && socketPath
+      ? await createMapaeSocketClient({ socketPath }).totp(service)
+      : runOtp({ service, envVarName });
   console.log(JSON.stringify(otp, null, 2));
+} else if (command === "agent") {
+  const cmdIdx = args.indexOf("agent");
+  const sub = args[cmdIdx + 1];
+  if (sub === "keygen") {
+    const out = readFlagValue("--out");
+    if (!out) {
+      console.error("Usage: agent-mapae agent keygen --out <path>");
+      process.exit(1);
+    }
+    const { publicKey } = await generateAgentKeyFile(out);
+    console.error(`Wrote Ed25519 agent private key to ${out} (mode 0600).`);
+    console.error(
+      "Pass the public key below as IssueMapaeRequest.publicKey when issuing the Mapae,",
+    );
+    console.error("then start the daemon with MAPAE_AGENT_KEY_FILE pointing at the key file.");
+    console.log(publicKey);
+    process.exit(0);
+  }
+
+  let running;
+  try {
+    running = await runAgentDaemon({ socketPath: readFlagValue("--sock"), env: process.env });
+  } catch (err) {
+    console.error(`agent-mapae agent: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
+  console.log(running.exportLines);
+  console.error(
+    `agent-mapae agent listening on ${running.daemon.socketPath}${running.daemon.publicKey ? ` (agent key ${running.daemon.publicKey})` : ""}`,
+  );
+  const shutdown = () => {
+    void running.close().finally(() => process.exit(0));
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 } else {
   console.error(`Unknown command: ${command}`);
   process.exit(1);

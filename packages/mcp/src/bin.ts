@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { createMapaeSocketClient } from "@agent-mapae/agent-socket";
 import { MapaeControlPlane } from "@agent-mapae/core";
 import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
   createControlPlaneHolderContext,
   createLiveHolderContext,
+  createSocketHolderContext,
   startStdioMcpServer,
   type HolderContext,
 } from "./server.js";
@@ -14,7 +16,9 @@ const args = process.argv.slice(2);
 if (args.includes("--help") || args.includes("-h")) {
   console.error("Usage: agent-mapae-mcp [--demo]");
   console.error("  --demo   Start with an in-memory demo agent Mapae and sample TOTP seed");
-  console.error("  Live mode requires MAPAE_TOKEN to be set (fail-closed otherwise).");
+  console.error(
+    "  Live mode uses the Mapae agent daemon at MAPAE_SOCK, or else MAPAE_TOKEN (fail-closed if neither is set).",
+  );
   process.exit(0);
 }
 
@@ -51,10 +55,29 @@ async function buildHolder(): Promise<HolderContext> {
     });
   }
 
+  const socketPath = process.env.MAPAE_SOCK;
+  if (socketPath) {
+    const client = createMapaeSocketClient({ socketPath });
+    try {
+      await client.whoami();
+    } catch (err) {
+      console.error(
+        `[agent-mapae-mcp] ${err instanceof Error ? err.message : String(err)}. Start the daemon with \`agent-mapae agent\` or unset MAPAE_SOCK.`,
+      );
+      process.exit(1);
+    }
+    console.error(`[agent-mapae-mcp] using Mapae agent daemon at ${socketPath}`);
+    return createSocketHolderContext({
+      client,
+      jwksUrl: process.env.MAPAE_JWKS_URL,
+      serverUrl: process.env.MAPAE_SERVER_URL,
+    });
+  }
+
   const token = process.env.MAPAE_TOKEN;
   if (!token) {
     console.error(
-      "Missing MAPAE_TOKEN. Set MAPAE_TOKEN for live mode or pass --demo for an in-memory demo agent.",
+      "Missing MAPAE_SOCK or MAPAE_TOKEN. Start `agent-mapae agent` and set MAPAE_SOCK, set MAPAE_TOKEN, or pass --demo for an in-memory demo agent.",
     );
     process.exit(1);
   }

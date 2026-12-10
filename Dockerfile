@@ -11,6 +11,7 @@ COPY packages/provider-verification/package.json packages/provider-verification/
 COPY packages/provider-phone/package.json packages/provider-phone/
 COPY packages/provider-wallet/package.json packages/provider-wallet/
 COPY packages/provider-auth/package.json packages/provider-auth/
+COPY packages/agent-socket/package.json packages/agent-socket/
 COPY packages/mcp/package.json packages/mcp/
 COPY packages/cli/package.json packages/cli/
 

@@ -22,6 +22,7 @@
     "test": "vitest run --config ../../vitest.config.ts"
   },
   "dependencies": {
+    "@agent-mapae/agent-socket": "workspace:*",
     "@agent-mapae/core": "workspace:*",
     "@agent-mapae/provider-auth": "workspace:*",
     "@agent-mapae/providers-mock": "workspace:*"

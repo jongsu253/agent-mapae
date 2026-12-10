@@ -10,6 +10,7 @@ import {
   type MapaeControlPlane,
   type VerifyMapaeResult,
 } from "@agent-mapae/core";
+import type { MapaeSocketClient } from "@agent-mapae/agent-socket";
 import { generateTotp, parseOtpAuthUri, type AgentKeychain } from "@agent-mapae/provider-auth";
 
 export interface HolderWhoami {
@@ -146,6 +147,33 @@ function decodeJwtClaims(token: string): Record<string, unknown> {
   return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8")) as Record<string, unknown>;
 }
 
+function resolveJwksUrl(jwksUrl?: string, serverUrl?: string): string | undefined {
+  const baseServerUrl = serverUrl?.replace(/\/+$/, "");
+  return jwksUrl ?? (baseServerUrl ? `${baseServerUrl}/.well-known/jwks.json` : undefined);
+}
+
+async function verifyPeerAgainstJwks(input: {
+  readonly jwksUrl?: string;
+  readonly fetchFn: typeof globalThis.fetch;
+  readonly now: Date;
+  readonly peerToken: string;
+  readonly expectedIssuer?: string;
+}): Promise<VerifyMapaeResult> {
+  if (!input.jwksUrl) {
+    throw new Error("MAPAE_JWKS_URL or MAPAE_SERVER_URL is required to verify peers");
+  }
+  const res = await input.fetchFn(input.jwksUrl);
+  if (!res.ok) {
+    throw new Error(`Failed to fetch JWKS from ${input.jwksUrl}: ${res.status}`);
+  }
+  const jwks = (await res.json()) as JwksDocument;
+  return verifyMapaeToken(input.peerToken, {
+    jwks,
+    expectedIssuer: input.expectedIssuer,
+    now: input.now,
+  });
+}
+
 /**
  * Creates a live Holder context backed by a signed Mapae token, optional Control Plane URL, and env TOTP seeds.
  */
@@ -154,8 +182,7 @@ export function createLiveHolderContext(options: LiveHolderContextOptions): Hold
   const clock = options.clock ?? (() => new Date());
   const env = options.env ?? process.env;
   const baseServerUrl = options.serverUrl?.replace(/\/+$/, "");
-  const jwksUrl =
-    options.jwksUrl ?? (baseServerUrl ? `${baseServerUrl}/.well-known/jwks.json` : undefined);
+  const jwksUrl = resolveJwksUrl(options.jwksUrl, baseServerUrl);
 
   async function assertUsableToken(claims: Record<string, unknown>): Promise<void> {
     const now = clock();
@@ -209,15 +236,7 @@ export function createLiveHolderContext(options: LiveHolderContextOptions): Hold
     },
 
     async verifyPeer(peerToken: string, expectedIssuer?: string) {
-      if (!jwksUrl) {
-        throw new Error("MAPAE_JWKS_URL or MAPAE_SERVER_URL is required to verify peers");
-      }
-      const res = await fetchFn(jwksUrl);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch JWKS from ${jwksUrl}: ${res.status}`);
-      }
-      const jwks = (await res.json()) as JwksDocument;
-      return verifyMapaeToken(peerToken, { jwks, expectedIssuer, now: clock() });
+      return verifyPeerAgainstJwks({ jwksUrl, fetchFn, now: clock(), peerToken, expectedIssuer });
     },
 
     async getTotp(service: string) {
@@ -245,6 +264,34 @@ export function createLiveHolderContext(options: LiveHolderContextOptions): Hold
 
       return { service, code: otp.code, expiresInSeconds: otp.expiresInSeconds };
     },
+  };
+}
+
+export interface SocketHolderContextOptions {
+  readonly client: MapaeSocketClient;
+  readonly jwksUrl?: string;
+  readonly serverUrl?: string;
+  readonly fetch?: typeof globalThis.fetch;
+  readonly clock?: () => Date;
+}
+
+/**
+ * Creates a Holder context backed by the Mapae agent daemon (`MAPAE_SOCK`): the token, TOTP seeds,
+ * and agent private key stay in the daemon process, which applies expiry and revocation gating.
+ */
+export function createSocketHolderContext(options: SocketHolderContextOptions): HolderContext {
+  const { client } = options;
+  const fetchFn = options.fetch ?? globalThis.fetch;
+  const clock = options.clock ?? (() => new Date());
+  const jwksUrl = resolveJwksUrl(options.jwksUrl, options.serverUrl);
+
+  return {
+    whoami: () => client.whoami(),
+    present: () => client.present(),
+    async verifyPeer(peerToken: string, expectedIssuer?: string) {
+      return verifyPeerAgainstJwks({ jwksUrl, fetchFn, now: clock(), peerToken, expectedIssuer });
+    },
+    getTotp: (service: string) => client.totp(service),
   };
 }
 
