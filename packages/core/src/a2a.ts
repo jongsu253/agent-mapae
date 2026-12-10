@@ -421,7 +421,7 @@ async function fetchJwks(
  * sponsor, expiry, and bound agent key match what the card claims. Read identity from `claims`; the
  * card's other content (name, skills, interfaces) is the agent's own description, not issuer-vouched. A valid result proves the token, not that the peer
  * holds the agent key: check that with a signature over a fresh challenge
- * (`verifyMapaePossession` in `@agent-mapae/agent-socket`).
+ * (`verifyMapaePossession`).
  */
 export async function verifyMapaeAgentCard(
   card: unknown,

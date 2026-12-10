@@ -3,10 +3,15 @@ import assert from "node:assert/strict";
 import {
   MapaeControlPlane,
   createMapaeFetch,
+  createMemoryReplayStore,
   extractMapaeToken,
   verifyMapaeRequest,
   type FetchLike,
 } from "./index.js";
+
+function baseOptions() {
+  return { origin: "https://peer.example.com", replayStore: createMemoryReplayStore() };
+}
 
 describe("createMapaeFetch and verifyMapaeRequest", () => {
   it("attaches Authorization: Mapae <token> without mutating caller headers", async () => {
@@ -51,32 +56,32 @@ describe("createMapaeFetch and verifyMapaeRequest", () => {
       });
       await mapaeFetch("https://peer.example.com");
 
-      const okRes = await verifyMapaeRequest(observedHeaders!, {
-        jwks: cp.getJwks(),
-        expectedIssuer: "https://mapae.test",
-      });
+      const okRes = await verifyMapaeRequest(
+        { method: "GET", url: "/", headers: observedHeaders! },
+        { ...baseOptions(), jwks: cp.getJwks(), expectedIssuer: "https://mapae.test" },
+      );
       assert.equal(okRes.valid, true);
 
       const revokedRes = await verifyMapaeRequest(
-        { authorization: `mapae ${issued.token}` },
-        {
-          jwks: cp.getJwks(),
-          isRevoked: () => true,
-        },
+        { method: "GET", url: "/", headers: { authorization: `mapae ${issued.token}` } },
+        { ...baseOptions(), jwks: cp.getJwks(), isRevoked: () => true },
       );
       assert.deepEqual(revokedRes, { valid: false, reason: "revoked" });
     }
 
     assert.equal(extractMapaeToken({ authorization: "Bearer abc" }), undefined);
-    const missing = await verifyMapaeRequest({}, { jwks: { keys: [] } });
+    const missing = await verifyMapaeRequest(
+      { method: "GET", url: "/", headers: {} },
+      { ...baseOptions(), jwks: { keys: [] } },
+    );
     assert.equal(missing.valid, false);
     if (!missing.valid) {
       assert.equal(missing.reason, "missing_token");
     }
 
     const tampered = await verifyMapaeRequest(
-      { Authorization: "Mapae a.b.c" },
-      { jwks: { keys: [] } },
+      { method: "GET", url: "/", headers: { Authorization: "Mapae a.b.c" } },
+      { ...baseOptions(), jwks: { keys: [] } },
     );
     assert.equal(tampered.valid, false);
     if (!tampered.valid) {

@@ -43,7 +43,7 @@ To prove you hold the private key behind your `identity.publicKey`, ask the daem
 
 ## Option 3: Via Code (`createMapaeFetch` & `verifyMapaeRequest`)
 
-Wrap outbound HTTP clients with `createMapaeFetch` so `Authorization: Mapae <token>` is attached in the transport layer without passing raw tokens through LLM context, and validate incoming agent requests with `verifyMapaeRequest(req.headers, { jwks })`.
+Wrap outbound HTTP clients with `createMapaeFetch` so `Authorization: Mapae <token>` is attached in the transport layer without passing raw tokens through LLM context. If your Mapae has a bound agent key, pass `sign` (with `MAPAE_SOCK`, the daemon client's `sign`) so each request also carries a single-use `Mapae-Proof`; without it the call fails, because services reject a key-bound token without a proof. Validate incoming agent requests with `verifyMapaeRequest({ method, url, headers }, { jwks, origin, replayStore })`.
 
 ## Option 4: Via A2A Agent Card (`buildMapaeAgentCard` & `verifyMapaeAgentCard`)
 
