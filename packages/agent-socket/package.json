@@ -1,0 +1,25 @@
+{
+  "name": "@agent-mapae/agent-socket",
+  "version": "0.0.1",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --config ../../vitest.config.ts"
+  },
+  "dependencies": {
+    "@agent-mapae/core": "workspace:*",
+    "@agent-mapae/provider-auth": "workspace:*"
+  }
+}

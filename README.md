@@ -26,8 +26,9 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 - [`packages/provider-phone`](packages/provider-phone/README.md) (`@agent-mapae/provider-phone`): Enterprise/AI telecom number allocation and release (reference plugin: `Korea AI Tel`).
 - [`packages/provider-wallet`](packages/provider-wallet/README.md) (`@agent-mapae/provider-wallet`): Delegated spending limits, virtual card issuance, and freeze/cancel controls (reference plugin: `Stripe Issuing`).
 - [`packages/provider-auth`](packages/provider-auth/README.md) (`@agent-mapae/provider-auth`): `AgentKeychain` (SecretVault + RFC 6238 TOTP 2FA) and external service identity connectors (reference plugins: `Infisical`, `HashiCorp Vault`, `GitHub`, `Slack`, `Linear`, `Notion`, `Google`).
+- [`packages/agent-socket`](packages/agent-socket/README.md) (`@agent-mapae/agent-socket`): ssh-agent-style local daemon that keeps the agent's token, TOTP seeds, and private key out of agent-side processes and answers over the `MAPAE_SOCK` Unix socket (exfiltration resistance requires running it as a separate user or outside the agent's sandbox).
 - [`packages/mcp`](packages/mcp/README.md) (`@agent-mapae/mcp`): Holder-only stdio MCP server exposing strictly non-admin agent tools (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
-- [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, Holder CLI (`whoami`, `verify`, `otp`), `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
+- [`packages/cli`](packages/cli/README.md) (`@agent-mapae/cli`): Zero-config quickstart demo, Holder CLI (`whoami`, `verify`, `otp`, `agent`), `loadProvidersFromEnv`, and authenticated HTTP Control Plane server.
 - [`skills/agent-mapae/SKILL.md`](skills/agent-mapae/SKILL.md): Agent skill guide for using Mapae via MCP, CLI, or `createMapaeFetch`.
 
 ## Quickstart Demo & Server (`mise` or Node >= 24)
@@ -74,7 +75,8 @@ Autonomous agents consume an issued Mapae through strictly **Holder-scoped** int
 
 1. **MCP Server** ([`packages/mcp`](packages/mcp/README.md)): Connect any MCP client via `node packages/mcp/dist/bin.js --demo` (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
 2. **Holder CLI & Skill** ([`packages/cli`](packages/cli/README.md), [`SKILL.md`](skills/agent-mapae/SKILL.md)): `pnpm --filter @agent-mapae/cli exec agent-mapae whoami`, `verify <token> --jwks <path-or-url>`, `otp <service>` (or `node packages/cli/dist/bin.js ...`).
-3. **HTTP Transport Helpers** ([`packages/core`](packages/core/README.md)): Use `createMapaeFetch({ getToken })` to attach `Authorization: Mapae <token>` automatically, and `verifyMapaeRequest(headers, { jwks })` on receiving services.
+3. **Agent Daemon** ([`packages/agent-socket`](packages/agent-socket/README.md)): Run `agent-mapae agent --secrets-file <file>` and give the agent only `MAPAE_SOCK`. The MCP server and the `whoami` / `otp` commands then ask the daemon, which returns codes and signatures but never a seed or private key. To stop a compromised agent from stealing the raw secrets, the daemon and its files must be out of the agent's reach (a different OS user, or outside the agent's sandbox). Same-user mode is only a convenience: a same-user process can read the files and use the socket.
+4. **HTTP Transport Helpers** ([`packages/core`](packages/core/README.md)): Use `createMapaeFetch({ getToken })` to attach `Authorization: Mapae <token>` automatically, and `verifyMapaeRequest(headers, { jwks })` on receiving services.
 
 ## Quick Example
 

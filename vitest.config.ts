@@ -15,6 +15,7 @@ export default defineConfig({
       "@agent-mapae/provider-phone": fromRoot("./packages/provider-phone/src/index.ts"),
       "@agent-mapae/provider-wallet": fromRoot("./packages/provider-wallet/src/index.ts"),
       "@agent-mapae/provider-auth": fromRoot("./packages/provider-auth/src/index.ts"),
+      "@agent-mapae/agent-socket": fromRoot("./packages/agent-socket/src/index.ts"),
       "@agent-mapae/mcp": fromRoot("./packages/mcp/src/index.ts"),
       "@agent-mapae/cli": fromRoot("./packages/cli/src/demo.ts"),
     },

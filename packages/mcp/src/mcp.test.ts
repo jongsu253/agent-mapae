@@ -1,6 +1,10 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { createMapaeSocketClient, startMapaeAgentDaemon } from "@agent-mapae/agent-socket";
 import { MapaeControlPlane } from "@agent-mapae/core";
 import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
@@ -8,6 +12,7 @@ import {
   createControlPlaneHolderContext,
   createLiveHolderContext,
   createMapaeMcpHandler,
+  createSocketHolderContext,
   startStdioMcpServer,
 } from "./index.js";
 
@@ -215,5 +220,61 @@ describe("@agent-mapae/mcp Holder server", () => {
     assert.equal(whoExpired.status, "expired");
     assert.equal(whoExpired.usable, false);
     await assert.rejects(() => live.getTotp("github"), /expired/);
+  });
+
+  it("serves Holder tools from the Mapae agent daemon socket without holding secrets", async () => {
+    const cp = new MapaeControlPlane({
+      issuer: "https://mapae.test",
+      providers: createMockProviderRegistry(),
+    });
+    const issued = await cp.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+    });
+    const rawSeed = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    const dir = await mkdtemp(join(tmpdir(), "mapae-mcp-sock-"));
+    const daemon = await startMapaeAgentDaemon({
+      socketPath: join(dir, "agent.sock"),
+      token: issued.token,
+      totpSeeds: { github: rawSeed },
+      serverUrl: "https://cp.test",
+      fetch: async () => Response.json(await cp.verify(issued.token)),
+    });
+    try {
+      const holder = createSocketHolderContext({
+        client: createMapaeSocketClient({ socketPath: daemon.socketPath }),
+        jwksUrl: "https://cp.test/.well-known/jwks.json",
+        fetch: async () => Response.json(cp.getJwks()),
+      });
+      const handle = createMapaeMcpHandler(holder);
+      const call = async (name: string, args: Record<string, unknown> = {}) => {
+        const res = await handle({
+          jsonrpc: "2.0",
+          id: name,
+          method: "tools/call",
+          params: { name, arguments: args },
+        });
+        return res?.result as { isError?: boolean; content: Array<{ text: string }> };
+      };
+
+      const who = await call("mapae_whoami");
+      assert.equal(JSON.parse(who.content[0].text).mapaeId, issued.record.mapaeId);
+      const presented = await call("mapae_present");
+      assert.equal(JSON.parse(presented.content[0].text).token, issued.token);
+      const otp = await call("mapae_get_totp", { service: "github" });
+      assert.match(JSON.parse(otp.content[0].text).code, /^\d{6}$/);
+      assert.equal(otp.content[0].text.includes(rawSeed), false);
+      const verified = await call("mapae_verify", { token: issued.token });
+      assert.equal(JSON.parse(verified.content[0].text).valid, true);
+
+      await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
+      const refused = await call("mapae_get_totp", { service: "github" });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /revoked/);
+    } finally {
+      await daemon.close();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -26,7 +26,14 @@ This MCP server exposes **strictly Holder-scoped tools** for an autonomous agent
 }
 ```
 
-For live environments, omit `--demo` (the server fails closed without `MAPAE_TOKEN`) and set:
+For live environments, omit `--demo`. The server fails closed unless `MAPAE_SOCK` or `MAPAE_TOKEN` is set.
+
+Preferred: run the [Mapae agent daemon](../agent-socket/README.md) (`agent-mapae agent`) and set only:
+
+- `MAPAE_SOCK` — Path of the daemon's Unix socket. The token and TOTP seeds are not in the MCP server's environment or memory; the server checks the socket at startup and exits if it is unreachable. See the daemon README for which deployment keeps them out of the agent's reach entirely.
+- `MAPAE_SERVER_URL` or `MAPAE_JWKS_URL` _(for `mapae_verify`)_ — JWKS discovery for verifying peers.
+
+Without the daemon, set:
 
 - `MAPAE_TOKEN` — Signed Mapae token for the agent (required in live mode)
 - `MAPAE_SERVER_URL` _(recommended)_ — Control Plane base URL for live status/revocation checks and JWKS discovery (`/.well-known/jwks.json`), or set `MAPAE_JWKS_URL`
