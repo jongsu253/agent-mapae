@@ -199,7 +199,11 @@ export interface VerifyMapaeAgentCardOptions {
   readonly trustedIssuers: readonly string[];
   /** Rejects a Mapae whose token carries no issuer-bound agent key (`cnf`). Defaults to `false`. */
   readonly requireBoundKey?: boolean;
-  /** Pre-resolved JWKS (for example a cached or pinned document); skips the network fetch. */
+  /**
+   * Pre-resolved JWKS of the card's issuer (for example a cached copy); skips the network fetch.
+   * It must hold only that issuer's keys: a document merged across issuers lets one issuer sign
+   * tokens that verify as another.
+   */
   readonly jwks?: JwksDocument;
   readonly fetch?: FetchLike;
   /** Maximum JWKS response size in bytes. Defaults to 65536. */
@@ -299,7 +303,8 @@ function parseCardParams(card: unknown): MapaeAgentCardParams | Failure {
     !isNonEmptyString(p.sponsor.sponsorId) ||
     !Array.isArray(p.algorithms) ||
     !p.algorithms.every((alg) => typeof alg === "string" && SUPPORTED_ALGORITHMS.has(alg)) ||
-    (p.publicKey !== undefined && !isAgentPublicKey(p.publicKey))
+    (p.publicKey !== undefined && !isAgentPublicKey(p.publicKey)) ||
+    (p.expiresAt !== undefined && typeof p.expiresAt !== "string")
   ) {
     return { valid: false, reason: "malformed_card", detail: "Invalid Mapae extension params" };
   }
@@ -336,13 +341,14 @@ function checkJwksUri(params: MapaeAgentCardParams, allowLoopbackHttp: boolean):
       detail: "JWKS URI must not carry credentials",
     };
   }
-  // The keys must come from the issuer's own origin; otherwise a card could pair a trusted
-  // issuer name with an attacker's JWKS and pass issuer pinning.
-  if (jwksUrl.origin !== issuerUrl.origin) {
+  // The keys must come from the issuer's own origin and path; otherwise a card could pair a trusted
+  // issuer name with an attacker's JWKS (another host, or another tenant on the same host).
+  const issuerPath = `${issuerUrl.pathname.replace(/\/+$/, "")}/`;
+  if (jwksUrl.origin !== issuerUrl.origin || !jwksUrl.pathname.startsWith(issuerPath)) {
     return {
       valid: false,
       reason: "insecure_jwks_uri",
-      detail: `JWKS origin ${jwksUrl.origin} differs from issuer origin ${issuerUrl.origin}`,
+      detail: `JWKS URI ${jwksUrl.href} is not under issuer ${issuerUrl.href}`,
     };
   }
   return jwksUrl;
@@ -412,7 +418,8 @@ async function fetchJwks(
  * Verifies a Mapae token a peer presented against the peer's A2A Agent Card: extracts the Mapae
  * extension, rejects issuers outside `trustedIssuers`, resolves the issuer JWKS (HTTPS, same origin as
  * the issuer, bounded size), verifies the token, and checks that its issuer, subject, mapaeId, version,
- * and bound agent key match what the card claims. A valid result proves the token, not that the peer
+ * sponsor, expiry, and bound agent key match what the card claims. Read identity from `claims`; the
+ * card's other content (name, skills, interfaces) is the agent's own description, not issuer-vouched. A valid result proves the token, not that the peer
  * holds the agent key: check that with a signature over a fresh challenge
  * (`verifyMapaePossession` in `@agent-mapae/agent-socket`).
  */
@@ -478,6 +485,27 @@ export async function verifyMapaeAgentCard(
       valid: false,
       reason: "card_mismatch",
       detail: `Token version ${claims.ver} is older than card version ${params.version}`,
+    };
+  }
+
+  const { sponsorSnapshot: sponsor } = claims;
+  if (
+    sponsor?.organizationId !== params.sponsor.organizationId ||
+    sponsor?.sponsorId !== params.sponsor.sponsorId ||
+    sponsor?.domain !== params.sponsor.domain
+  ) {
+    return { valid: false, reason: "card_mismatch", detail: "Card sponsor differs from the token" };
+  }
+  // A newer token than the card (reissued after the card was fetched) has a later expiry.
+  if (
+    claims.ver === params.version &&
+    params.expiresAt !== undefined &&
+    Math.floor(Date.parse(params.expiresAt) / 1000) !== claims.exp
+  ) {
+    return {
+      valid: false,
+      reason: "card_mismatch",
+      detail: "Card expiresAt differs from the token",
     };
   }
 

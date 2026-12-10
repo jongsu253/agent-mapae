@@ -27,12 +27,16 @@ const VALID_CAPABILITIES = new Set<CapabilityKind>([
   "verification",
 ]);
 
+/** Enables public A2A Agent Card routes; without it the server serves no cards. */
 export interface MapaeAgentCardServerOptions {
   /** Serve this Mapae's card at `/.well-known/agent-card.json` and `/.well-known/agent.json`. */
   readonly wellKnownMapaeId?: string;
   /** Supplies the A2A fields (interfaces, skills, ...) for a record; defaults to an identity-only card. */
   readonly resolveCardBase?: (record: MapaeRecord) => MapaeAgentCardBase;
-  /** Upper bound for `Cache-Control: max-age`; never exceeds the Mapae's remaining lifetime. Defaults to 300. */
+  /**
+   * Upper bound for `Cache-Control: max-age`; never exceeds the Mapae's remaining lifetime.
+   * Caches may serve a card this long after a suspend or revoke. Defaults to 60.
+   */
   readonly maxAgeSeconds?: number;
 }
 
@@ -131,6 +135,14 @@ function sendAgentCard(
   res.end(payload);
 }
 
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new HttpError(400, "Invalid percent-encoding in path");
+  }
+}
+
 function isAuthorized(req: IncomingMessage, expectedApiKey: string): boolean {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
@@ -225,9 +237,9 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       providers,
     });
 
-  const cardOptions = options.agentCards ?? {};
-  const resolveCardBase = cardOptions.resolveCardBase ?? defaultCardBase;
-  const cardMaxAgeSeconds = cardOptions.maxAgeSeconds ?? 300;
+  const cardOptions = options.agentCards;
+  const resolveCardBase = cardOptions?.resolveCardBase ?? defaultCardBase;
+  const cardMaxAgeSeconds = cardOptions?.maxAgeSeconds ?? 60;
 
   const serveAgentCard = (req: IncomingMessage, res: ServerResponse, mapaeId: string): void => {
     const record = controlPlane.getMapae(mapaeId);
@@ -276,7 +288,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         method === "GET" &&
         (pathname === A2A_AGENT_CARD_PATH || pathname === A2A_LEGACY_AGENT_CARD_PATH)
       ) {
-        if (!cardOptions.wellKnownMapaeId) {
+        if (!cardOptions?.wellKnownMapaeId) {
           throw new HttpError(404, "Agent card not found");
         }
         serveAgentCard(req, res, cardOptions.wellKnownMapaeId);
@@ -284,8 +296,8 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       }
 
       const cardMatch = pathname.match(/^\/a2a\/([^/]+)\/\.well-known\/agent(?:-card)?\.json$/);
-      if (method === "GET" && cardMatch) {
-        serveAgentCard(req, res, decodeURIComponent(cardMatch[1]));
+      if (method === "GET" && cardMatch && cardOptions) {
+        serveAgentCard(req, res, decodePathSegment(cardMatch[1]));
         return;
       }
 
@@ -329,7 +341,7 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         /^\/v1\/mapae\/([^/]+)(?:\/(reissue|suspend|resume|revoke))?$/,
       );
       if (idMatch) {
-        const mapaeId = decodeURIComponent(idMatch[1]);
+        const mapaeId = decodePathSegment(idMatch[1]);
         const action = idMatch[2];
 
         if (method === "GET" && !action) {

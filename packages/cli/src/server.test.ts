@@ -244,7 +244,7 @@ describe("Mapae HTTP Control Plane server", () => {
 
   it("serves public A2A agent cards per Mapae without leaking protected record data", async () => {
     await withServer(
-      { issuer: "https://mapae.local", apiKey: "admin-secret-123" },
+      { issuer: "https://mapae.local", apiKey: "admin-secret-123", agentCards: {} },
       async (baseUrl, { controlPlane }) => {
         const issued = await controlPlane.issue({
           name: "Zero",
@@ -259,7 +259,7 @@ describe("Mapae HTTP Control Plane server", () => {
         // Public route: no Bearer token needed even though the server has an apiKey
         const res = await fetch(cardUrl);
         assert.equal(res.status, 200);
-        assert.match(res.headers.get("cache-control") ?? "", /max-age=300/);
+        assert.match(res.headers.get("cache-control") ?? "", /max-age=60/);
         const etag = res.headers.get("etag");
         assert.ok(etag);
         const raw = await res.text();
@@ -290,6 +290,10 @@ describe("Mapae HTTP Control Plane server", () => {
         assert.equal(
           (await fetch(`${baseUrl}/a2a/mapae_unknown/.well-known/agent-card.json`)).status,
           404,
+        );
+        assert.equal(
+          (await fetch(`${baseUrl}/a2a/%E0%A4%A/.well-known/agent-card.json`)).status,
+          400,
         );
 
         // A peer goes from the fetched card to a verified token, resolving JWKS through the server
@@ -349,6 +353,22 @@ describe("Mapae HTTP Control Plane server", () => {
         assert.equal(card.supportedInterfaces[0]?.url, "https://zero.example/a2a");
         assert.ok(card.capabilities.extensions?.some((e) => e.uri === MAPAE_A2A_EXTENSION_URI));
       }
+    });
+  });
+
+  it("serves no agent cards unless agentCards is configured", async () => {
+    await withServer({ issuer: "https://mapae.local" }, async (baseUrl, { controlPlane }) => {
+      const issued = await controlPlane.issue({
+        name: "Zero",
+        sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+        actorId: "usr_1",
+      });
+      const { mapaeId } = issued.record;
+      assert.equal(
+        (await fetch(`${baseUrl}/a2a/${mapaeId}/.well-known/agent-card.json`)).status,
+        404,
+      );
+      assert.equal((await fetch(`${baseUrl}/.well-known/agent-card.json`)).status, 404);
     });
   });
 });

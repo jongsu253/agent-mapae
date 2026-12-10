@@ -19,11 +19,11 @@ CLI, environment bootstrap, and HTTP Control Plane server for **agent-mapae** ([
 
 ## A2A Agent Cards
 
-The server issues many agents' Mapae, so each usable Mapae gets its own public, read-only card, and the root well-known paths are served only when the server represents a single agent:
+Card routes are off unless `createMapaeHttpServer` gets an `agentCards` option (the `serve` command does not enable them). When on, the server issues many agents' Mapae, so each usable Mapae gets its own public, read-only card, and the root well-known paths are served only when the server represents a single agent:
 
 - `GET /a2a/:mapaeId/.well-known/agent-card.json` (and `.../agent.json`): card for one Mapae.
 - `GET /.well-known/agent-card.json` and `GET /.well-known/agent.json`: card for `agentCards.wellKnownMapaeId`; `404` when it is not set.
 
-Cards carry the [Mapae A2A extension](../core/README.md#a2a-mapae-extension-v1) with `jwksUri` = `<issuer>/.well-known/jwks.json`. A suspended, revoked, rotating, expired, or unknown Mapae returns `404`. Responses send `ETag` (answering `If-None-Match` with `304`) and `Cache-Control: max-age` capped by `agentCards.maxAgeSeconds` (300) and the Mapae's remaining lifetime. Cards never include capability bindings, binding metadata, or audit data, which stay behind the authenticated `GET /v1/mapae/:id` and `GET /v1/audit`.
+Cards carry the [Mapae A2A extension](../core/README.md#a2a-mapae-extension-v1) with `jwksUri` = `<issuer>/.well-known/jwks.json`. A suspended, revoked, rotating, expired, or unknown Mapae returns `404`. Responses send `ETag` (answering `If-None-Match` with `304`) and `Cache-Control: max-age` capped by `agentCards.maxAgeSeconds` (60) and the Mapae's remaining lifetime; caches may keep serving a card that long after a suspend or revoke, so verifiers still check revocation. Anyone who knows a mapaeId can read its card and learn whether it is currently usable. Cards never include capability bindings, binding metadata, or audit data, which stay behind the authenticated `GET /v1/mapae/:id` and `GET /v1/audit`.
 
 The reference server hosts no A2A endpoint, so the default card is identity-only (`supportedInterfaces: []`, no skills). Pass `agentCards.resolveCardBase(record)` to `createMapaeHttpServer` to supply the agent's real A2A fields.

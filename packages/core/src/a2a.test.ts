@@ -491,4 +491,69 @@ describe("agent key binding", () => {
       /ed25519:<base64url x>/,
     );
   });
+
+  it("rejects a card whose sponsor or expiry differs from the token", async () => {
+    const { issued, card, jwksFetch } = await setup();
+    const opts = { trustedIssuers: [ISSUER], fetch: jwksFetch };
+
+    const forgedSponsor = withParams(card, {
+      sponsor: { organizationId: "org_acme", sponsorId: "ceo", domain: "acme.com" },
+    });
+    const sponsor = await verifyMapaeAgentCard(forgedSponsor, issued.token, opts);
+    assert.ok(!sponsor.valid);
+    assert.equal(sponsor.reason, "card_mismatch");
+
+    const forgedExpiry = withParams(card, { expiresAt: "2099-01-01T00:00:00.000Z" });
+    const expiry = await verifyMapaeAgentCard(forgedExpiry, issued.token, opts);
+    assert.ok(!expiry.valid);
+    assert.equal(expiry.reason, "card_mismatch");
+  });
+
+  it("accepts a token reissued after the card was fetched", async () => {
+    const { cp, issued, card, jwksFetch } = await setup();
+    const reissued = await cp.reissue(issued.record.mapaeId, {
+      actorId: "usr_1",
+      ttlSeconds: 7200,
+    });
+    const result = await verifyMapaeAgentCard(card, reissued.token, {
+      trustedIssuers: [ISSUER],
+      fetch: jwksFetch,
+    });
+    assert.equal(result.valid, true);
+  });
+
+  it("rejects a JWKS URI outside the issuer path (another tenant on the same host)", async () => {
+    const acme = "https://saas.example/orgs/acme";
+    const evil = new MapaeControlPlane({ issuer: acme });
+    const evilIssued = await evil.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+    });
+    const fetchEvil: FetchLike = async () => Response.json(evil.getJwks());
+    const card = buildMapaeAgentCard(evilIssued.record, BASE, {
+      issuer: acme,
+      jwksUri: "https://saas.example/orgs/evil/.well-known/jwks.json",
+      algorithms: ["EdDSA"],
+    });
+
+    for (const jwksUri of [
+      "https://saas.example/orgs/evil/.well-known/jwks.json",
+      "https://saas.example/orgs/acme-evil/jwks.json",
+    ]) {
+      const result = await verifyMapaeAgentCard(withParams(card, { jwksUri }), evilIssued.token, {
+        trustedIssuers: [acme],
+        fetch: fetchEvil,
+      });
+      assert.ok(!result.valid);
+      assert.equal(result.reason, "insecure_jwks_uri", jwksUri);
+    }
+
+    const own = withParams(card, { jwksUri: `${acme}/.well-known/jwks.json` });
+    const ownResult = await verifyMapaeAgentCard(own, evilIssued.token, {
+      trustedIssuers: [acme],
+      fetch: fetchEvil,
+    });
+    assert.equal(ownResult.valid, true);
+  });
 });
