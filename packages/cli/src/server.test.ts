@@ -1,7 +1,28 @@
 import { describe, it } from "vitest";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
-import { createMapaeHttpServer } from "./server.js";
+import {
+  MAPAE_A2A_EXTENSION_URI,
+  MapaeControlPlane,
+  verifyMapaeAgentCard,
+  type A2aAgentCard,
+  type FetchLike,
+} from "@agent-mapae/core";
+import { createMapaeHttpServer, type MapaeHttpServerOptions } from "./server.js";
+
+async function withServer(
+  options: MapaeHttpServerOptions,
+  run: (baseUrl: string, ctx: ReturnType<typeof createMapaeHttpServer>) => Promise<void>,
+): Promise<void> {
+  const ctx = createMapaeHttpServer(options);
+  await new Promise<void>((resolve) => ctx.server.listen(0, "127.0.0.1", () => resolve()));
+  try {
+    const addr = ctx.server.address() as AddressInfo;
+    await run(`http://127.0.0.1:${addr.port}`, ctx);
+  } finally {
+    await new Promise<void>((resolve) => ctx.server.close(() => resolve()));
+  }
+}
 
 describe("Mapae HTTP Control Plane server", () => {
   it("handles health, JWKS, issue, get, verify, reissue, suspend, resume, revoke, and audit", async () => {
@@ -207,5 +228,115 @@ describe("Mapae HTTP Control Plane server", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("serves public A2A agent cards per Mapae without leaking protected record data", async () => {
+    await withServer(
+      { issuer: "https://mapae.local", apiKey: "admin-secret-123" },
+      async (baseUrl, { controlPlane }) => {
+        const issued = await controlPlane.issue({
+          name: "Zero",
+          sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+          actorId: "usr_1",
+          capabilities: ["email", "wallet"],
+          capabilityConfigs: { wallet: { budgetUsd: 100 } },
+        });
+        const { mapaeId } = issued.record;
+        const cardUrl = `${baseUrl}/a2a/${mapaeId}/.well-known/agent-card.json`;
+
+        // Public route: no Bearer token needed even though the server has an apiKey
+        const res = await fetch(cardUrl);
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get("cache-control") ?? "", /max-age=300/);
+        const etag = res.headers.get("etag");
+        assert.ok(etag);
+        const raw = await res.text();
+        const card = JSON.parse(raw) as A2aAgentCard;
+        assert.equal(card.name, "Zero");
+        const ext = card.capabilities.extensions?.find((e) => e.uri === MAPAE_A2A_EXTENSION_URI);
+        assert.ok(ext);
+        assert.equal((ext.params as { mapaeId: string }).mapaeId, mapaeId);
+        assert.equal(
+          (ext.params as { jwksUri: string }).jwksUri,
+          "https://mapae.local/.well-known/jwks.json",
+        );
+        for (const leaked of [issued.token, "providerId", "externalRef", "metadata", "budget"]) {
+          assert.equal(raw.includes(leaked), false, `card leaks ${leaked}`);
+        }
+
+        const legacy = await fetch(`${baseUrl}/a2a/${mapaeId}/.well-known/agent.json`);
+        assert.equal(await legacy.text(), raw);
+
+        const notModified = await fetch(cardUrl, { headers: { "If-None-Match": etag } });
+        assert.equal(notModified.status, 304);
+
+        // The authenticated record route stays protected
+        assert.equal((await fetch(`${baseUrl}/v1/mapae/${mapaeId}`)).status, 401);
+
+        // Without a configured single agent, the root well-known paths are not served
+        assert.equal((await fetch(`${baseUrl}/.well-known/agent-card.json`)).status, 404);
+        assert.equal(
+          (await fetch(`${baseUrl}/a2a/mapae_unknown/.well-known/agent-card.json`)).status,
+          404,
+        );
+
+        // A peer goes from the fetched card to a verified token, resolving JWKS through the server
+        const viaServer: FetchLike = async (input, init) =>
+          fetch(String(input).replace("https://mapae.local", baseUrl), init);
+        const verified = await verifyMapaeAgentCard(card, issued.token, {
+          trustedIssuers: ["https://mapae.local"],
+          fetch: viaServer,
+        });
+        assert.equal(verified.valid, true);
+
+        await controlPlane.suspend(mapaeId, { actorId: "usr_1" });
+        assert.equal((await fetch(cardUrl)).status, 404);
+        controlPlane.resume(mapaeId, { actorId: "usr_1" });
+        assert.equal((await fetch(cardUrl)).status, 200);
+        await controlPlane.revoke(mapaeId, { actorId: "usr_1" });
+        assert.equal((await fetch(cardUrl)).status, 404);
+      },
+    );
+  });
+
+  it("serves one configured agent at the root well-known paths with caller A2A fields", async () => {
+    const controlPlane = new MapaeControlPlane({ issuer: "https://mapae.local" });
+    const issued = await controlPlane.issue({
+      name: "Zero",
+      sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+      actorId: "usr_1",
+      ttlSeconds: 60,
+    });
+    const options: MapaeHttpServerOptions = {
+      issuer: "https://mapae.local",
+      controlPlane,
+      agentCards: {
+        wellKnownMapaeId: issued.record.mapaeId,
+        resolveCardBase: (record) => ({
+          name: record.identity.name,
+          description: "Research agent",
+          supportedInterfaces: [
+            { url: "https://zero.example/a2a", protocolBinding: "JSONRPC", protocolVersion: "1.0" },
+          ],
+          version: "2.3.0",
+          defaultInputModes: ["text/plain"],
+          defaultOutputModes: ["application/json"],
+          skills: [{ id: "research", name: "Research", description: "Finds sources", tags: [] }],
+        }),
+      },
+    };
+    await withServer(options, async (baseUrl) => {
+      for (const path of ["/.well-known/agent-card.json", "/.well-known/agent.json"]) {
+        const res = await fetch(`${baseUrl}${path}`);
+        assert.equal(res.status, 200);
+        // max-age never outlives the Mapae itself
+        const maxAge = Number(/max-age=(\d+)/.exec(res.headers.get("cache-control") ?? "")?.[1]);
+        assert.ok(maxAge <= 60);
+        const card = (await res.json()) as A2aAgentCard;
+        assert.equal(card.version, "2.3.0");
+        assert.equal(card.supportedInterfaces[0]?.url, "https://zero.example/a2a");
+        assert.ok(card.capabilities.extensions?.some((e) => e.uri === MAPAE_A2A_EXTENSION_URI));
+      }
+    });
   });
 });

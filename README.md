@@ -19,7 +19,7 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 
 ## Workspace Layout
 
-- [`packages/core`](packages/core/README.md) (`@agent-mapae/core`): Control Plane source of truth — domain model, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, and multi-provider `ProviderRegistry`.
+- [`packages/core`](packages/core/README.md) (`@agent-mapae/core`): Control Plane source of truth — domain model, lifecycle state machine, `EdDSA` / `ML-DSA-65` JWKS crypto, multi-provider `ProviderRegistry`, and the A2A Agent Card Mapae extension.
 - [`packages/providers-mock`](packages/providers-mock/README.md) (`@agent-mapae/providers-mock`): Zero-config in-memory capability providers with failure injection for local demos and E2E tests.
 - [`packages/provider-email`](packages/provider-email/README.md) (`@agent-mapae/provider-email`): Domain-portable agent email provisioning and lifecycle routing (reference plugins: `Resend`, `AgentMail`, `SMTP+IMAP`).
 - [`packages/provider-verification`](packages/provider-verification/README.md) (`@agent-mapae/provider-verification`): Sponsoring organization ownership verification (reference plugin: `DNS TXT`).
@@ -75,6 +75,7 @@ Autonomous agents consume an issued Mapae through strictly **Holder-scoped** int
 1. **MCP Server** ([`packages/mcp`](packages/mcp/README.md)): Connect any MCP client via `node packages/mcp/dist/bin.js --demo` (`mapae_whoami`, `mapae_present`, `mapae_verify`, `mapae_get_totp`).
 2. **Holder CLI & Skill** ([`packages/cli`](packages/cli/README.md), [`SKILL.md`](skills/agent-mapae/SKILL.md)): `pnpm --filter @agent-mapae/cli exec agent-mapae whoami`, `verify <token> --jwks <path-or-url>`, `otp <service>` (or `node packages/cli/dist/bin.js ...`).
 3. **HTTP Transport Helpers** ([`packages/core`](packages/core/README.md)): Use `createMapaeFetch({ getToken })` to attach `Authorization: Mapae <token>` automatically, and `verifyMapaeRequest(headers, { jwks })` on receiving services.
+4. **A2A Agent Card** ([`packages/core`](packages/core/README.md#a2a-mapae-extension-v1)): Publish the Mapae issuer, JWKS URI, and identity as an A2A v1.0 extension with `buildMapaeAgentCard`, and verify a peer from its card with `verifyMapaeAgentCard(card, token, { trustedIssuers })`. The HTTP server serves cards at `/a2a/:mapaeId/.well-known/agent-card.json`.
 
 ## Quick Example
 
