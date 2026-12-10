@@ -34,7 +34,7 @@ In Joseon-era Korea, a **Mapae** was a royal medallion issued to dispatched agen
 ## Quickstart Demo & Server (`mise` or Node >= 24)
 
 ```bash
-mise install   # optional: installs Node 24 & pnpm 12.18.0 from mise.toml
+mise install   # optional: installs Node 26 & pnpm 12.18.0 from mise.toml
 pnpm install
 pnpm check
 pnpm demo
