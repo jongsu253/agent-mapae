@@ -5,5 +5,6 @@ export * from "./provider.js";
 export * from "./control-plane.js";
 export * from "./possession.js";
 export * from "./request-proof.js";
+export * from "./peer-proof.js";
 export * from "./http.js";
 export * from "./a2a.js";

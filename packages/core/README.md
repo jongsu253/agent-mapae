@@ -8,6 +8,7 @@ Core Control Plane protocol for **agent-mapae** ([root README](../../README.md))
 - **Signing & Offline Verification**: `EdDSA` (Ed25519) default and opt-in post-quantum `ML-DSA-65` JWS issuance (`signMapaeToken`) and offline JWKS verification (`verifyMapaeToken`), plus version-aware online revocation.
 - **Agent Key Binding**: when the agent supplies its own Ed25519 key at issuance (`IssueMapaeRequest.publicKey`, `ed25519:<x>`), the issuer binds it into every token as the RFC 7800 `cnf` claim (`boundAgentPublicKey(claims)`). Without a supplied key the Mapae has no key binding; the Control Plane never generates one on the agent's behalf.
 - **HTTP Transport Helpers**: `createMapaeFetch` (outbound `Authorization: Mapae <token>` plus a per-request `Mapae-Proof` for key-bound tokens) and `verifyMapaeRequest` (incoming request verifier with replay protection). See [Mapae request proof (v1)](#mapae-request-proof-v1).
+- **Identifying Another Agent**: `createMapaePeerVerifier` (single-use challenges, then checks the answer) and `createMapaePeerProof` (answers a challenge with the agent key). See [Mapae peer proof (v1)](#mapae-peer-proof-v1).
 - **Provider Contract & Coexistence**: `CapabilityProvider` interface (`provision`, `suspend`, `revoke`, `getStatus`), multi-provider `ProviderRegistry`, and resilient kill-switch `fanOutCapabilityAction`.
 - **Control Plane**: `MapaeControlPlane` orchestrating issuance, provider-swap reissue, key rotation, suspend/resume, revoke, and audit logging.
 - **A2A Agent Card**: `buildMapaeAgentCard` / `buildMapaeAgentCardExtension` publish Mapae identity in an [A2A v1.0](https://a2a-protocol.org/latest/specification/) Agent Card, and `verifyMapaeAgentCard` takes a peer's card plus its presented token to a verified result.
@@ -54,7 +55,7 @@ A verifier checks, in order, and answers a failure with `401` and `WWW-Authentic
 5. `iat` is within ±60 seconds of the verifier's clock (`proof_stale`; configurable).
 6. The pair (bound key, `jti`) has not been seen; it is then remembered for three times the accepted skew (180 seconds by default), which outlasts the acceptance window plus clock offsets between verifier instances (`proof_replayed`). Only proofs that passed every earlier check are remembered.
 
-`verifyMapaeRequest` always requires a proof for a token with `cnf`; it has no option to skip it. Token-only checks (`verifyMapaeToken`, `verifyMapaeAgentCard`, `POST /v1/verify`, the MCP `mapae_verify` tool) prove the token, not that the presenter holds the agent key. An invalid `origin`, `maxProofSkewSeconds` or `now` throws instead of weakening the checks. Clients must sign every request anew, including retries, and must not follow redirects with a proof, since it covers only the original URL.
+`verifyMapaeRequest` always requires a proof for a token with `cnf`; it has no option to skip it. An invalid `origin`, `maxProofSkewSeconds` or `now` throws instead of weakening the checks. Clients must sign every request anew, including retries, and must not follow redirects with a proof, since it covers only the original URL.
 
 ### Usage
 
@@ -78,6 +79,30 @@ if (!result.valid) {
 ```
 
 `createMapaeFetch` throws before sending when the token has a bound key and no `sign` is given. `MapaeReplayStore.remember(key, ttlMs)` must record the key for `ttlMs` of the store's own clock and report a previous record atomically; for several service instances, back it with a shared store (for example Redis `SET key 1 NX PX ttlMs`).
+
+### Two questions a verifier can ask
+
+| Question                                  | Answered by                                                                                     |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| Is this Mapae genuine and live?           | `verifyMapaeToken` (offline; pass `isRevoked` for revocation), `POST /v1/verify`                |
+| Is the one showing it the agent it names? | `verifyMapaeRequest` for an HTTP request, the [peer proof](#mapae-peer-proof-v1) between agents |
+
+A token alone answers only the first: whoever received a copy can show it. Answer the second wherever the decision depends on who is asking.
+
+## Mapae peer proof (v1)
+
+The request proof covers a Mapae shown with an HTTP request. Between agents there is no request to sign, so the verifier asks first:
+
+1. The verifier opens a challenge (`createMapaePeerVerifier({ audience }).challenge()`): its own agent identifier as `audience`, a single-use random `challenge` (128 bits, base64url), and an expiry (120 seconds by default).
+2. The agent answers with its token and a proof (`createMapaePeerProof`), signed by the key in the token's `cnf` over the agent-signature payload with context `peer-identity`. The payload is the base64url of `{ "aud", "nonce", "ath" }`: the audience the agent means to identify itself to, the challenge, and the base64url SHA-256 of the token. The proof is `<payload>.<signature>`, like the request proof.
+3. The verifier checks the token (signature, expiry, issuer, revocation), then `verify({ token, claims, proof })`, in order:
+   - a token without `cnf` passes without a proof, unless the verifier requires a bound key (`key_not_bound`);
+   - a proof is present (`proof_required`);
+   - it parses and its signature matches the `cnf` key (`invalid_proof`);
+   - `aud` is this verifier and `ath` is this token (`proof_mismatch`);
+   - the challenge is open here; it is then closed (`unknown_challenge`).
+
+A copy of the token and proof is useless elsewhere: another verifier did not open that challenge and is not the audience, and this verifier closed it. The proof does not stop a live relay: an agent that passes a verifier's challenge to the owner while it is being asked, and the owner's answer back, is accepted as the owner, because nothing ties the answer to the connection it travels over. The owner limits this by naming as `audience` only an agent it knows it is talking to. A failed proof does not close the challenge. A verifier keeps at most 1024 open challenges (`maxPendingChallenges`) and drops the oldest beyond that.
 
 ## A2A Mapae Extension (v1)
 
@@ -132,4 +157,4 @@ if (!result.valid) console.warn(result.reason, result.detail);
 | `card_mismatch`                        | Token `sub` / `jti` / `sponsorSnapshot` differ from the card's `agentId` / `mapaeId` / `sponsor`, token `ver` is older than the card's `version` (reissued), the card's `expiresAt` differs from the token `exp` at the same version, or the card's `publicKey` differs from the agent key bound in the token (`cnf`). |
 | `key_not_bound`                        | `requireBoundKey` is set and the token carries no agent key.                                                                                                                                                                                                                                                           |
 
-Identity rests on a third party the verifier chose: `trustedIssuers` is required, and an empty list rejects every card. A valid result proves the token and the card's Mapae identity agree; read identity from `result.claims`. The rest of the card (name, skills, interfaces) is the agent's own description, which the issuer does not vouch for. A pre-resolved `jwks` option must hold only the card issuer's keys. A valid result also does not prove the caller holds the agent key. For that, have the peer sign a fresh challenge with its agent key and check it with `verifyMapaePossession({ claims: result.claims, context, data, signature })`.
+Identity rests on a third party the verifier chose: `trustedIssuers` is required, and an empty list rejects every card. A valid result proves the token and the card's Mapae identity agree; read identity from `result.claims`. The rest of the card (name, skills, interfaces) is the agent's own description, which the issuer does not vouch for. A pre-resolved `jwks` option must hold only the card issuer's keys. A valid result also does not prove the caller holds the agent key. For that, verify the request with `verifyMapaeRequest`, or use the [peer proof](#mapae-peer-proof-v1) with `result.claims`.
