@@ -27,12 +27,22 @@ if (args.includes("--help") || args.includes("-h")) {
   console.log("  agent-mapae whoami [--token <jwt>]");
   console.log("  agent-mapae verify <token> --jwks <path-or-url> [--issuer <url>]");
   console.log("  agent-mapae otp <service> [--env <VAR_NAME>]");
-  console.log("  agent-mapae agent [--sock <path>]");
+  console.log("  agent-mapae agent --secrets-file <path> [--sock <path>]");
   console.log("  agent-mapae agent keygen --out <path>");
   console.log("");
   console.log("When MAPAE_SOCK is set, whoami and otp ask the Mapae agent daemon instead of");
   console.log("reading MAPAE_TOKEN / MAPAE_TOTP_SEED_<SERVICE> (explicit --token / --env win).");
   process.exit(0);
+}
+
+/** Prints a one-line error and exits 1 when the agent daemon cannot answer. */
+async function exitOnSocketError<T>(pending: Promise<T>): Promise<T> {
+  try {
+    return await pending;
+  } catch (err) {
+    console.error(`agent-mapae: ${err instanceof Error ? err.message : String(err)}`);
+    process.exit(1);
+  }
 }
 
 const command = args.find((a) => !a.startsWith("-")) ?? "demo";
@@ -94,7 +104,7 @@ if (command === "demo") {
   const explicitToken = readFlagValue("--token");
   const socketPath = process.env.MAPAE_SOCK;
   if (!explicitToken && socketPath) {
-    const summary = await createMapaeSocketClient({ socketPath }).whoami();
+    const summary = await exitOnSocketError(createMapaeSocketClient({ socketPath }).whoami());
     console.log(JSON.stringify(summary, null, 2));
     process.exit(0);
   }
@@ -133,7 +143,7 @@ if (command === "demo") {
   const socketPath = process.env.MAPAE_SOCK;
   const otp =
     !envVarName && socketPath
-      ? await createMapaeSocketClient({ socketPath }).totp(service)
+      ? await exitOnSocketError(createMapaeSocketClient({ socketPath }).totp(service))
       : runOtp({ service, envVarName });
   console.log(JSON.stringify(otp, null, 2));
 } else if (command === "agent") {
@@ -157,11 +167,16 @@ if (command === "demo") {
 
   let running;
   try {
-    running = await runAgentDaemon({ socketPath: readFlagValue("--sock"), env: process.env });
+    running = await runAgentDaemon({
+      socketPath: readFlagValue("--sock"),
+      secretsFile: readFlagValue("--secrets-file"),
+      env: process.env,
+    });
   } catch (err) {
     console.error(`agent-mapae agent: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
+  for (const warning of running.warnings) console.error(`agent-mapae agent: warning: ${warning}`);
   console.log(running.exportLines);
   console.error(
     `agent-mapae agent listening on ${running.daemon.socketPath}${running.daemon.publicKey ? ` (agent key ${running.daemon.publicKey})` : ""}`,
@@ -171,6 +186,7 @@ if (command === "demo") {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
+  process.once("SIGHUP", shutdown);
 } else {
   console.error(`Unknown command: ${command}`);
   process.exit(1);

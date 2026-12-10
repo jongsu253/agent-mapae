@@ -30,7 +30,7 @@ For live environments, omit `--demo`. The server fails closed unless `MAPAE_SOCK
 
 Preferred: run the [Mapae agent daemon](../agent-socket/README.md) (`agent-mapae agent`) and set only:
 
-- `MAPAE_SOCK` — Path of the daemon's Unix socket. The token and TOTP seeds stay in the daemon; the server checks the socket at startup and exits if it is unreachable.
+- `MAPAE_SOCK` — Path of the daemon's Unix socket. The token and TOTP seeds are not in the MCP server's environment or memory; the server checks the socket at startup and exits if it is unreachable. See the daemon README for which deployment keeps them out of the agent's reach entirely.
 - `MAPAE_SERVER_URL` or `MAPAE_JWKS_URL` _(for `mapae_verify`)_ — JWKS discovery for verifying peers.
 
 Without the daemon, set:

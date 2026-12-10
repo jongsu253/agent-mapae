@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, it } from "vitest";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { connect } from "node:net";
+import { chmod, mkdir, mkdtemp, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -17,6 +17,7 @@ import {
   formatAgentPublicKey,
   generateAgentKeyFile,
   loadAgentPrivateKeyFile,
+  loadAgentSecretsFile,
   loadTotpSeedsFromEnv,
   MapaeSocketError,
   startMapaeAgentDaemon,
@@ -411,6 +412,117 @@ describe("@agent-mapae/agent-socket daemon", () => {
       (err: unknown) => err instanceof MapaeSocketError && err.code === "transport",
     );
   });
+
+  it("applies backpressure to a client that keeps sending but never reads", async () => {
+    let verifyCalls = 0;
+    await start({
+      serverUrl: "https://cp.test",
+      fetch: async () => {
+        verifyCalls += 1;
+        return Response.json({ valid: true });
+      },
+    });
+    global.gc?.();
+    const heapBefore = process.memoryUsage().heapUsed;
+
+    const flooder: Socket = connect(fx.socketPath);
+    await new Promise<void>((resolve) => flooder.once("connect", () => resolve()));
+    flooder.pause(); // never read responses
+    const line = Buffer.from('{"op":"present"}\n'.repeat(1024));
+    let blocked = false;
+    const deadline = Date.now() + 1_500;
+    while (Date.now() < deadline) {
+      if (!flooder.write(line)) {
+        const drained = await Promise.race([
+          new Promise<boolean>((resolve) => flooder.once("drain", () => resolve(true))),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 300)),
+        ]);
+        if (!drained) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    assert.equal(blocked, true, "the daemon must stop reading from a client that does not read");
+
+    // The daemon stays up, answers other clients, and did bounded work for the flooder.
+    const callsWhileBlocked = verifyCalls;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(verifyCalls, callsWhileBlocked + 0, "no more Control Plane calls while blocked");
+    assert.equal((await client().whoami()).usable, true);
+    assert.ok(callsWhileBlocked < 5_000, `verify calls stayed bounded (${callsWhileBlocked})`);
+    const heapGrowth = process.memoryUsage().heapUsed - heapBefore;
+    assert.ok(heapGrowth < 64 * 1024 * 1024, `heap growth stayed bounded (${heapGrowth} bytes)`);
+    flooder.destroy();
+  });
+
+  it("refuses connections beyond maxConnections cleanly", async () => {
+    await start({ maxConnections: 2 });
+    const held = [connect(fx.socketPath), connect(fx.socketPath)];
+    await Promise.all(held.map((s) => new Promise((resolve) => s.once("connect", resolve))));
+    const refused = await rawExchange(fx.socketPath, "", 1);
+    assert.equal((refused.lines[0].error as { code: string }).code, "too_many_connections");
+    held.forEach((s) => s.destroy());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal((await client().whoami()).usable, true);
+  });
+
+  it("closes a connection whose request line is trickled past the request deadline", async () => {
+    await start({ requestTimeoutMs: 150, idleTimeoutMs: 10_000 });
+    const socket = connect(fx.socketPath);
+    const closedAt = new Promise<number>((resolve) =>
+      socket.once("close", () => resolve(Date.now())),
+    );
+    socket.on("error", () => undefined);
+    const startedAt = Date.now();
+    const trickle = setInterval(() => socket.writable && socket.write("{"), 30);
+    const closed = await closedAt;
+    clearInterval(trickle);
+    assert.ok(closed - startedAt < 1_000, "trickled bytes must not extend the deadline");
+  });
+
+  it("only unlinks its own socket on close", async () => {
+    const a = await start();
+    await unlink(fx.socketPath);
+    await start();
+    await a.close();
+    assert.ok((await stat(fx.socketPath)).isSocket());
+    assert.equal((await client().whoami()).mapaeId, fx.mapaeId);
+  });
+
+  it("fails closed unless the Control Plane answers valid: true, and on timeout", async () => {
+    let body: unknown = { valid: "false", reason: "revoked" };
+    let hang = false;
+    const fakeFetch: typeof globalThis.fetch = (_input, init) => {
+      if (!hang) return Promise.resolve(Response.json(body));
+      return new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+      );
+    };
+    await start({ serverUrl: "https://cp.test", fetch: fakeFetch, serverTimeoutMs: 50 });
+    const c = client();
+    await assert.rejects(c.present(), /not usable \(reason=revoked\)/);
+    body = { valid: 1 };
+    await assert.rejects(c.present(), /reason=invalid_response/);
+    body = "ok";
+    await assert.rejects(c.present(), /not usable/);
+    body = { valid: true };
+    assert.equal((await c.present()).token, fx.token);
+    hang = true;
+    await assert.rejects(c.totp("github"), /Control Plane status check failed/);
+  });
+
+  it("refuses TOTP seed names that collide after normalization", async () => {
+    await assert.rejects(
+      start({ totpSeeds: { github: GITHUB_SEED, GITHUB: SLACK_SEED } }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /"github" and "GITHUB" both map to service GITHUB/);
+        assert.equal(err.message.includes(GITHUB_SEED), false);
+        return true;
+      },
+    );
+  });
 });
 
 describe("@agent-mapae/agent-socket keys and env helpers", () => {
@@ -434,6 +546,22 @@ describe("@agent-mapae/agent-socket keys and env helpers", () => {
 
     await chmod(path, 0o644);
     await assert.rejects(loadAgentPrivateKeyFile(path), /chmod 600/);
+  });
+
+  it("reads a private dotenv secrets file and refuses unprotected or non-regular ones", async () => {
+    const path = join(dir, "agent.env");
+    await writeFile(
+      path,
+      `MAPAE_TOKEN=a.b.c\nMAPAE_TOTP_SEED_GITHUB="${GITHUB_SEED}"\n# comment\n`,
+      { mode: 0o600 },
+    );
+    assert.deepEqual(await loadAgentSecretsFile(path), {
+      MAPAE_TOKEN: "a.b.c",
+      MAPAE_TOTP_SEED_GITHUB: GITHUB_SEED,
+    });
+    await chmod(path, 0o640);
+    await assert.rejects(loadAgentSecretsFile(path), /chmod 600/);
+    await assert.rejects(loadAgentSecretsFile(dir), /must be a regular file/);
   });
 
   it("collects MAPAE_TOTP_SEED_<SERVICE> entries", () => {

@@ -1,8 +1,7 @@
-import { sign as signBytes, type KeyObject } from "node:crypto";
-import { chmod, lstat, mkdir, unlink } from "node:fs/promises";
+import { randomBytes, sign as signBytes, type KeyObject } from "node:crypto";
+import { chmod, link, lstat, mkdir, unlink } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { dirname } from "node:path";
-import type { VerifyMapaeResult } from "@agent-mapae/core";
+import { dirname, join } from "node:path";
 import { decodeBase32, generateTotp, parseOtpAuthUri } from "@agent-mapae/provider-auth";
 import { agentPublicKeyOf, parseAgentPrivateKey } from "./keys.js";
 import {
@@ -35,9 +34,18 @@ export interface MapaeAgentDaemonOptions {
   readonly serverUrl?: string;
   readonly fetch?: typeof globalThis.fetch;
   readonly clock?: () => Date;
+  /** Timeout for the Control Plane status check; a timeout fails closed (default 5s). */
+  readonly serverTimeoutMs?: number;
   readonly maxMessageBytes?: number;
-  /** Idle connections are closed after this many milliseconds (default 30s). */
+  /** Connections with no traffic at all are closed after this many milliseconds (default 30s). */
   readonly idleTimeoutMs?: number;
+  /**
+   * A request line must be complete within this many milliseconds of its first byte, so a
+   * client cannot hold a connection open by trickling bytes (default 10s).
+   */
+  readonly requestTimeoutMs?: number;
+  /** Concurrent connections beyond this are refused with `too_many_connections` (default 32). */
+  readonly maxConnections?: number;
 }
 
 export interface MapaeAgentDaemon {
@@ -182,12 +190,26 @@ export async function startMapaeAgentDaemon(
   const clock = options.clock ?? (() => new Date());
   const maxMessageBytes = options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES;
   const idleTimeoutMs = options.idleTimeoutMs ?? 30_000;
+  const requestTimeoutMs = options.requestTimeoutMs ?? 10_000;
+  const serverTimeoutMs = options.serverTimeoutMs ?? 5_000;
+  const maxConnections = options.maxConnections ?? 32;
+  // At most one oversized-line check's worth of pipelined input is held per connection.
+  const maxBufferedBytes = maxMessageBytes * 2;
   const baseServerUrl = options.serverUrl?.replace(/\/+$/, "");
 
   const claims = decodeTokenClaims(token);
   const seeds = new Map<string, PreparedSeed>();
+  const seedSources = new Map<string, string>();
   for (const [service, rawSeed] of Object.entries(options.totpSeeds ?? {})) {
-    seeds.set(normalizeTotpServiceKey(service), prepareSeed(service, rawSeed));
+    const key = normalizeTotpServiceKey(service);
+    const previous = seedSources.get(key);
+    if (previous !== undefined) {
+      throw new Error(
+        `TOTP seeds for "${previous}" and "${service}" both map to service ${key}; keep only one`,
+      );
+    }
+    seedSources.set(key, service);
+    seeds.set(key, prepareSeed(service, rawSeed));
   }
   const privateKey = options.agentPrivateKey
     ? parseAgentPrivateKey(options.agentPrivateKey)
@@ -203,12 +225,13 @@ export async function startMapaeAgentDaemon(
       throw new AgentSocketFailure("unusable", "Mapae token is expired");
     }
     if (!baseServerUrl) return;
-    let result: VerifyMapaeResult;
+    let result: unknown;
     try {
       const res = await fetchFn(`${baseServerUrl}/v1/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(serverTimeoutMs),
       });
       if (!res.ok) {
         throw new AgentSocketFailure(
@@ -216,13 +239,19 @@ export async function startMapaeAgentDaemon(
           `Control Plane status check failed (HTTP ${res.status})`,
         );
       }
-      result = (await res.json()) as VerifyMapaeResult;
+      result = await res.json();
     } catch (err) {
       if (err instanceof AgentSocketFailure) throw err;
       throw new AgentSocketFailure("unusable", "Control Plane status check failed");
     }
-    if (!result.valid) {
-      throw new AgentSocketFailure("unusable", `Mapae is not usable (reason=${result.reason})`);
+    // Only an explicit boolean `valid: true` counts as usable; anything else fails closed.
+    const verdict = (typeof result === "object" && result !== null ? result : {}) as {
+      valid?: unknown;
+      reason?: unknown;
+    };
+    if (verdict.valid !== true) {
+      const reason = typeof verdict.reason === "string" ? verdict.reason : "invalid_response";
+      throw new AgentSocketFailure("unusable", `Mapae is not usable (reason=${reason})`);
     }
   }
 
@@ -354,70 +383,135 @@ export async function startMapaeAgentDaemon(
     }
   }
 
+  /**
+   * Serves one connection with backpressure: one request at a time, the socket paused while a
+   * request is in flight and until a blocked write drains, and a bounded input buffer.
+   */
   function handleConnection(socket: Socket): void {
     let buffered: Buffer = Buffer.alloc(0);
-    let queue = Promise.resolve();
-    let rejected = false;
+    let busy = false;
+    let lineDeadline: NodeJS.Timeout | undefined;
 
-    const send = (res: AgentSocketResponse) => {
-      if (socket.writable) socket.write(`${JSON.stringify(res)}\n`);
+    const clearLineDeadline = () => {
+      if (lineDeadline) clearTimeout(lineDeadline);
+      lineDeadline = undefined;
     };
-    const rejectOversized = () => {
-      rejected = true;
-      buffered = Buffer.alloc(0);
-      queue = queue.then(() => {
-        send({
-          id: null,
-          ok: false,
-          error: {
-            code: "message_too_large",
-            message: `Request exceeds ${maxMessageBytes} bytes`,
-          },
-        });
-        socket.end();
+    const writeAndWait = (res: AgentSocketResponse) =>
+      new Promise<void>((resolve) => {
+        if (socket.destroyed || !socket.writable) return resolve();
+        if (socket.write(`${JSON.stringify(res)}\n`)) return resolve();
+        const done = () => {
+          socket.off("drain", done);
+          socket.off("close", done);
+          resolve();
+        };
+        socket.once("drain", done);
+        socket.once("close", done);
       });
+    const rejectOversized = () => {
+      clearLineDeadline();
+      buffered = Buffer.alloc(0);
+      socket.pause();
+      const res: AgentSocketResponse = {
+        id: null,
+        ok: false,
+        error: { code: "message_too_large", message: `Request exceeds ${maxMessageBytes} bytes` },
+      };
+      // Destroy once the error is flushed (or right away if the peer is not reading).
+      socket.write(`${JSON.stringify(res)}\n`, () => socket.destroy());
+      setTimeout(() => socket.destroy(), 1_000).unref();
+    };
+
+    const pump = async () => {
+      if (busy || socket.destroyed) return;
+      busy = true;
+      socket.pause();
+      try {
+        let newline: number;
+        while (!socket.destroyed && (newline = buffered.indexOf(0x0a)) !== -1) {
+          const line = buffered.subarray(0, newline);
+          buffered = buffered.subarray(newline + 1);
+          clearLineDeadline();
+          if (line.length > maxMessageBytes) {
+            rejectOversized();
+            return;
+          }
+          if (line.toString("utf8").trim().length === 0) continue;
+          await writeAndWait(await handleLine(line));
+        }
+      } finally {
+        busy = false;
+      }
+      if (socket.destroyed) return;
+      if (buffered.length > maxMessageBytes) {
+        rejectOversized();
+        return;
+      }
+      if (buffered.length > 0 && !lineDeadline) {
+        lineDeadline = setTimeout(() => socket.destroy(), requestTimeoutMs);
+      }
+      socket.resume();
     };
 
     socket.setTimeout(idleTimeoutMs, () => socket.destroy());
     socket.on("error", () => socket.destroy());
+    socket.on("close", clearLineDeadline);
     socket.on("data", (chunk: Buffer) => {
-      if (rejected) return;
       buffered = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk]);
-      let newline: number;
-      while ((newline = buffered.indexOf(0x0a)) !== -1) {
-        const line = buffered.subarray(0, newline);
-        buffered = buffered.subarray(newline + 1);
-        if (line.length > maxMessageBytes) {
-          rejectOversized();
-          return;
-        }
-        if (line.toString("utf8").trim().length === 0) continue;
-        queue = queue.then(async () => send(await handleLine(line)));
-      }
-      if (buffered.length > maxMessageBytes) {
+      if (buffered.length > maxBufferedBytes) {
         rejectOversized();
+        return;
       }
+      void pump();
     });
   }
 
   await prepareSocketPath(socketPath);
 
-  const server: Server = createServer(handleConnection);
   const connections = new Set<Socket>();
-  server.on("connection", (socket) => {
+  const server: Server = createServer((socket) => {
+    if (connections.size >= maxConnections) {
+      const res: AgentSocketResponse = {
+        id: null,
+        ok: false,
+        error: { code: "too_many_connections", message: "Too many concurrent connections" },
+      };
+      socket.on("error", () => socket.destroy());
+      socket.end(`${JSON.stringify(res)}\n`, () => socket.destroy());
+      setTimeout(() => socket.destroy(), 1_000).unref();
+      return;
+    }
     connections.add(socket);
     socket.on("close", () => connections.delete(socket));
+    handleConnection(socket);
   });
 
+  // Bind to a temporary name, chmod it, then hard-link it into place. Node unlinks the bound
+  // name on close, so binding the final path directly would let close() remove another
+  // daemon's socket there; link() also refuses to replace a file that appeared meanwhile.
+  const bindPath = join(dirname(socketPath), `.mapae-${randomBytes(6).toString("hex")}.sock`);
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    server.listen(socketPath, () => {
+    server.listen(bindPath, () => {
       server.off("error", reject);
       resolve();
     });
   });
-  // The 0700 parent directory already blocks other users; 0600 on the socket is defense in depth.
-  await chmod(socketPath, 0o600);
+  try {
+    // The 0700 parent directory already blocks other users; 0600 is defense in depth.
+    await chmod(bindPath, 0o600);
+    await link(bindPath, socketPath);
+  } catch (err) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (errorCode(err) === "EEXIST") {
+      throw new Error(`Refusing to start: ${socketPath} appeared while starting`, { cause: err });
+    }
+    throw err;
+  } finally {
+    await unlink(bindPath).catch(() => undefined);
+  }
+  // Remember which file is ours so close() never unlinks another daemon's socket at this path.
+  const { dev, ino } = await lstat(socketPath);
 
   let closing: Promise<void> | undefined;
   return {
@@ -427,9 +521,12 @@ export async function startMapaeAgentDaemon(
       closing ??= (async () => {
         for (const socket of connections) socket.destroy();
         await new Promise<void>((resolve) => server.close(() => resolve()));
-        await unlink(socketPath).catch((err: unknown) => {
+        try {
+          const current = await lstat(socketPath);
+          if (current.dev === dev && current.ino === ino) await unlink(socketPath);
+        } catch (err) {
           if (errorCode(err) !== "ENOENT") throw err;
-        });
+        }
       })();
       return closing;
     },

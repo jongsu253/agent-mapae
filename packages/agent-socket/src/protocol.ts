@@ -34,6 +34,7 @@ export type AgentSocketErrorCode =
   | "bad_request"
   | "unknown_op"
   | "message_too_large"
+  | "too_many_connections"
   | "unusable"
   | "not_configured"
   | "not_found"

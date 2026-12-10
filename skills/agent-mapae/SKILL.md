@@ -13,7 +13,7 @@ description: >
 - You are a **Holder**, not an Issuer.
 - Never request, print, or store raw TOTP seeds, API keys, or card PAN/CVC values in prompts or logs.
 - Never attempt to self-issue, raise your own budget, or revoke another agent's Mapae.
-- If `MAPAE_SOCK` is set, your secrets live in the Mapae agent daemon. Use the tools or commands below; do not try to read the daemon's environment, key file, or memory.
+- If `MAPAE_SOCK` is set, your secrets are held by the Mapae agent daemon. Use the tools or commands below; never try to read the daemon's secrets file, key file, environment, or memory, even if your OS user could.
 
 ## Option 1: Via MCP (`@agent-mapae/mcp`)
 

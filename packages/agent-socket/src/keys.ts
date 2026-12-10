@@ -5,6 +5,7 @@ import {
   type KeyObject,
 } from "node:crypto";
 import { open, readFile, stat } from "node:fs/promises";
+import { parseEnv } from "node:util";
 import { formatAgentPublicKey } from "./protocol.js";
 
 /**
@@ -25,16 +26,51 @@ export async function generateAgentKeyFile(path: string): Promise<{ readonly pub
 }
 
 /**
- * Loads an Ed25519 agent private key from a PKCS#8 PEM file. Refuses files readable or
- * writable by group or others, like ssh refuses unprotected private key files.
+ * Refuses a secret file unless it is a regular file owned by the current user with no group or
+ * other access, like ssh refuses unprotected private key files.
  */
-export async function loadAgentPrivateKeyFile(path: string): Promise<KeyObject> {
+export async function assertPrivateFile(path: string, label: string): Promise<void> {
   const info = await stat(path);
-  if (process.platform !== "win32" && (info.mode & 0o077) !== 0) {
-    throw new Error(`Agent key file ${path} must not be accessible by group or others (chmod 600)`);
+  if (!info.isFile()) {
+    throw new Error(`${label} ${path} must be a regular file`);
   }
+  if (process.platform === "win32") return;
+  if (typeof process.getuid === "function" && info.uid !== process.getuid()) {
+    throw new Error(`${label} ${path} must be owned by the current user`);
+  }
+  if ((info.mode & 0o077) !== 0) {
+    throw new Error(`${label} ${path} must not be accessible by group or others (chmod 600)`);
+  }
+}
+
+/** Loads an Ed25519 agent private key from a PKCS#8 PEM file that passes `assertPrivateFile`. */
+export async function loadAgentPrivateKeyFile(path: string): Promise<KeyObject> {
+  await assertPrivateFile(path, "Agent key file");
   const pem = await readFile(path, "utf8");
   return parseAgentPrivateKey(pem);
+}
+
+/**
+ * Reads a dotenv-format secrets file (`MAPAE_TOKEN=...`, `MAPAE_TOTP_SEED_<SERVICE>=...`) that
+ * passes `assertPrivateFile`. Giving the daemon its secrets this way keeps them out of its
+ * process environment block, which stays readable to same-user processes (`ps eww`,
+ * `/proc/<pid>/environ`) for the daemon's lifetime.
+ */
+export async function loadAgentSecretsFile(path: string): Promise<Record<string, string>> {
+  await assertPrivateFile(path, "Secrets file");
+  const content = await readFile(path, "utf8");
+  let parsed: Record<string, string | undefined>;
+  try {
+    parsed = parseEnv(content) as Record<string, string | undefined>;
+  } catch {
+    // Never echo the parser's message, which may quote file contents.
+    throw new Error(`Secrets file ${path} is not valid dotenv syntax`);
+  }
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
 }
 
 export function parseAgentPrivateKey(pem: string | KeyObject): KeyObject {
