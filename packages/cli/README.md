@@ -5,7 +5,7 @@ CLI, environment bootstrap, and HTTP Control Plane server for **agent-mapae** ([
 ## Commands
 
 - `demo [--pqc]`: Runs the zero-config lifecycle walkthrough (`issue -> offline verify -> provider swap & reissue -> key rotation -> kill-switch revoke`).
-- `serve [--port 3700] [--host 127.0.0.1] [--issuer ...] [--pqc]`: Starts the HTTP Control Plane server using `loadProvidersFromEnv()` (see [`.env.example`](../../.env.example)).
+- `serve [--port 3700] [--host 127.0.0.1] [--issuer ...] [--pqc] [--a2a-cards]`: Starts the HTTP Control Plane server using `loadProvidersFromEnv()` (see [`.env.example`](../../.env.example)).
 - `whoami [--token <jwt>]`: Inspects claims in a Mapae token (asks the agent daemon when `MAPAE_SOCK` is set and `--token` is not given).
 - `verify <token> --jwks <path-or-url> [--issuer <url>]`: Verifies a Mapae token against a JWKS file or URL.
 - `otp <service> [--env <VAR_NAME>]`: Generates a 1-time 2FA TOTP code from an environment seed, or from the agent daemon when `MAPAE_SOCK` is set and `--env` is not given.
@@ -19,7 +19,7 @@ CLI, environment bootstrap, and HTTP Control Plane server for **agent-mapae** ([
 
 ## A2A Agent Cards
 
-Card routes are off unless `createMapaeHttpServer` gets an `agentCards` option (the `serve` command does not enable them). When on, the server issues many agents' Mapae, so each usable Mapae gets its own public, read-only card, and the root well-known paths are served only when the server represents a single agent:
+Card routes are off unless `createMapaeHttpServer` gets an `agentCards` option; `serve --a2a-cards` (or `MAPAE_A2A_CARDS=true`) enables the per-Mapae routes. When on, the server issues many agents' Mapae, so each usable Mapae gets its own public, read-only card, and the root well-known paths are served only when the server represents a single agent:
 
 - `GET /a2a/:mapaeId/.well-known/agent-card.json` (and `.../agent.json`): card for one Mapae.
 - `GET /.well-known/agent-card.json` and `GET /.well-known/agent.json`: card for `agentCards.wellKnownMapaeId`; `404` when it is not set.

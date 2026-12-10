@@ -22,7 +22,7 @@ if (args.includes("--help") || args.includes("-h")) {
   console.log("Usage:");
   console.log("  agent-mapae demo [--pqc]");
   console.log(
-    "  agent-mapae serve [--port 3700] [--host 127.0.0.1] [--issuer https://mapae.example.org] [--pqc] [--allow-unauthenticated]",
+    "  agent-mapae serve [--port 3700] [--host 127.0.0.1] [--issuer https://mapae.example.org] [--pqc] [--allow-unauthenticated] [--a2a-cards]",
   );
   console.log("  agent-mapae whoami [--token <jwt>]");
   console.log("  agent-mapae verify <token> --jwks <path-or-url> [--issuer <url>]");
@@ -93,6 +93,8 @@ if (command === "demo") {
     controlPlane,
     apiKey,
     maxWalletBudgetUsd,
+    agentCards:
+      args.includes("--a2a-cards") || process.env.MAPAE_A2A_CARDS === "true" ? {} : undefined,
   });
 
   server.listen(port, host, () => {
