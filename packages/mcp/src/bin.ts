@@ -1,12 +1,18 @@
 #!/usr/bin/env node
 import { createMapaeSocketClient } from "@agent-mapae/agent-socket";
-import { MapaeControlPlane } from "@agent-mapae/core";
+import { generateKeyPairSync, sign as signBytes } from "node:crypto";
+import {
+  MapaeControlPlane,
+  buildAgentSignaturePayload,
+  formatAgentPublicKey,
+} from "@agent-mapae/core";
 import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
   createControlPlaneHolderContext,
   createLiveHolderContext,
   createSocketHolderContext,
+  parseAllowedOrigins,
   startStdioMcpServer,
   type HolderContext,
 } from "./server.js";
@@ -23,6 +29,7 @@ if (args.includes("--help") || args.includes("-h")) {
 }
 
 const isDemo = args.includes("--demo");
+const allowedOrigins = parseAllowedOrigins(process.env.MAPAE_FETCH_ORIGINS);
 
 async function buildHolder(): Promise<HolderContext> {
   if (isDemo) {
@@ -31,11 +38,13 @@ async function buildHolder(): Promise<HolderContext> {
       providers: createMockProviderRegistry(),
     });
     const keychain = new AgentKeychain(cp);
+    const agentKey = generateKeyPairSync("ed25519");
     const issued = await cp.issue({
       name: "Zero",
       sponsor: { organizationId: "org_acme", sponsorId: "usr_alice", domain: "acme.example" },
       actorId: "usr_alice",
       capabilities: ["email", "wallet", "verification"],
+      publicKey: formatAgentPublicKey(agentKey.publicKey),
     });
     await keychain.storeTotpSeed(
       issued.record.mapaeId,
@@ -52,6 +61,14 @@ async function buildHolder(): Promise<HolderContext> {
       mapaeId: issued.record.mapaeId,
       getToken: () => issued.token,
       keychain,
+      allowedOrigins,
+      sign: (context, data) => ({
+        signature: signBytes(
+          null,
+          buildAgentSignaturePayload(context, data),
+          agentKey.privateKey,
+        ).toString("base64url"),
+      }),
     });
   }
 
@@ -71,6 +88,7 @@ async function buildHolder(): Promise<HolderContext> {
       client,
       jwksUrl: process.env.MAPAE_JWKS_URL,
       serverUrl: process.env.MAPAE_SERVER_URL,
+      allowedOrigins,
     });
   }
 
@@ -87,6 +105,7 @@ async function buildHolder(): Promise<HolderContext> {
     jwksUrl: process.env.MAPAE_JWKS_URL,
     serverUrl: process.env.MAPAE_SERVER_URL,
     env: process.env,
+    allowedOrigins,
   });
 }
 

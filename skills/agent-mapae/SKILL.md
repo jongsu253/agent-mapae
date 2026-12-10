@@ -18,10 +18,12 @@ description: >
 
 ## Option 1: Via MCP (`@agent-mapae/mcp`)
 
-Use the 4 Holder-only MCP tools:
+Use the Holder-only MCP tools:
 - `mapae_whoami` — Check your `agentId`, `mapaeId`, sponsoring organization, status, and active capabilities.
-- `mapae_present` — Obtain your active signed Mapae token for external presentation.
-- `mapae_verify` — Verify a peer agent's Mapae token against the Control Plane JWKS.
+- `mapae_challenge` — Start identifying another agent: send it the returned `audience` and `challenge`.
+- `mapae_present` — Answer another agent's challenge: pass its `audience` and `challenge`, then send back `token` and `proof`. Only pass an `audience` that is the agent you are actually talking to.
+- `mapae_verify` — Identify another agent from the `token` and `proof` it sent in answer to your challenge. A token without a proof, or a Mapae without an agent key, does not show who sent it and is refused.
+- `mapae_fetch` — Call an HTTP service (an origin in `MAPAE_FETCH_ORIGINS`) as yourself; your token and request proof are attached for you.
 - `mapae_get_totp` — Retrieve a 1-time 6-digit 2FA code for a bound service (`github`, etc.; asks the agent daemon when `MAPAE_SOCK` is set, otherwise reads `MAPAE_TOTP_SEED_<SERVICE>`; gated by token expiry and optional `MAPAE_SERVER_URL` revocation check).
 
 ## Option 2: Via Holder CLI (`@agent-mapae/cli`)
@@ -32,7 +34,8 @@ When MCP is unavailable, run (via `pnpm --filter @agent-mapae/cli exec agent-map
 # Inspect your current Mapae identity (asks MAPAE_SOCK, else reads MAPAE_TOKEN or --token)
 agent-mapae whoami
 
-# Verify a peer agent's token against a local JWKS file or /.well-known/jwks.json URL
+# Check a token's signature and expiry offline (not revocation, and not who showed it;
+# to identify another agent use the MCP tools above)
 agent-mapae verify <token> --jwks https://mapae.example.org/.well-known/jwks.json
 
 # Generate a 1-time 2FA code (asks MAPAE_SOCK, else reads MAPAE_TOTP_SEED_<SERVICE>)
