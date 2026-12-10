@@ -219,4 +219,19 @@ describe("ML-DSA-65 post-quantum signing and crypto agility", () => {
     assert.equal(jwkRes.valid, false);
     if (!jwkRes.valid) assert.equal(jwkRes.reason, "unsupported_alg");
   });
+
+  it("rejects a token whose cnf claim is not an Ed25519 agent JWK", async () => {
+    const key = generateSigningKeyPair("kid_cnf", new Date("2026-12-09T00:00:00Z"));
+    const now = new Date("2026-12-09T00:10:00Z");
+    const claims = {
+      ...makeClaims(Math.floor(now.getTime() / 1000)),
+      cnf: { jwk: { kty: "RSA", n: "abc", e: "AQAB" } },
+    } as unknown as MapaeTokenClaims;
+    const result = await verifyMapaeToken(signMapaeToken(claims, key), {
+      jwks: exportJwks([key]),
+      now,
+    });
+    assert.ok(!result.valid);
+    assert.equal(result.reason, "malformed");
+  });
 });
