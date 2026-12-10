@@ -512,6 +512,53 @@ describe("@agent-mapae/agent-socket daemon", () => {
     await assert.rejects(c.totp("github"), /Control Plane status check failed/);
   });
 
+  it("answers a client that half-closes while its request waits on the Control Plane", async () => {
+    await start({
+      serverUrl: "https://cp.test",
+      fetch: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return Response.json({ valid: true });
+      },
+    });
+    const res = await new Promise<{ lines: string[]; ended: boolean }>((resolve, reject) => {
+      const socket = connect(fx.socketPath);
+      let text = "";
+      socket.on("connect", () => socket.end('{"id":1,"op":"present"}\n'));
+      socket.on("data", (chunk) => (text += chunk.toString("utf8")));
+      socket.on("error", reject);
+      socket.on("end", () => resolve({ lines: text.trim().split("\n"), ended: true }));
+    });
+    assert.equal(res.ended, true);
+    assert.equal(res.lines.length, 1);
+    assert.equal((JSON.parse(res.lines[0]) as { ok: boolean }).ok, true);
+  });
+
+  it("accepts long socket paths that fit the platform limit", async () => {
+    const limit = process.platform === "darwin" ? 103 : 107;
+    const finalName = "a.sock";
+    let deep = fx.dir;
+    while (deep.length + 1 + finalName.length < limit - 12) deep = join(deep, "d");
+    const pad = limit - (deep.length + 1 + finalName.length) - 2;
+    if (pad > 0) deep = join(deep, "x".repeat(pad));
+    const socketPath = join(deep, finalName);
+    assert.ok(Buffer.byteLength(socketPath) <= limit);
+    const daemon = await start({ socketPath });
+    const c = createMapaeSocketClient({ socketPath: daemon.socketPath });
+    assert.equal((await c.whoami()).mapaeId, fx.mapaeId);
+    await assert.rejects(
+      start({ socketPath: join(deep, "b".repeat(40)) }),
+      /is too long for a Unix socket/,
+    );
+  });
+
+  it("serves a pipelined burst of small requests even with a small line limit", async () => {
+    await start({ maxMessageBytes: 1024 });
+    const burst = '{"op":"whoami","id":1}\n'.repeat(200);
+    const res = await rawExchange(fx.socketPath, burst, 200);
+    assert.equal(res.lines.length, 200);
+    assert.ok(res.lines.every((l) => l.ok === true));
+  });
+
   it("refuses TOTP seed names that collide after normalization", async () => {
     await assert.rejects(
       start({ totpSeeds: { github: GITHUB_SEED, GITHUB: SLACK_SEED } }),

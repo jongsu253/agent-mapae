@@ -165,11 +165,17 @@ if (command === "demo") {
     process.exit(0);
   }
 
+  const secretsFile = readFlagValue("--secrets-file");
+  if (args.includes("--secrets-file") && (!secretsFile || secretsFile.startsWith("-"))) {
+    console.error("Usage: agent-mapae agent --secrets-file <path> [--sock <path>]");
+    process.exit(1);
+  }
+
   let running;
   try {
     running = await runAgentDaemon({
       socketPath: readFlagValue("--sock"),
-      secretsFile: readFlagValue("--secrets-file"),
+      secretsFile,
       env: process.env,
     });
   } catch (err) {

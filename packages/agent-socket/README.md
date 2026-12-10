@@ -38,7 +38,7 @@ agent-mapae agent --secrets-file /home/mapae-agent/agent.env --sock /run/mapae-a
 MAPAE_SOCK=/run/mapae-agent/agent.sock agent-mapae-mcp
 ```
 
-The daemon stays in the foreground and logs only to stderr. It prints ssh-agent-style `MAPAE_SOCK=...; export MAPAE_SOCK;` lines on stdout, but because it does not fork, `eval "$(agent-mapae agent ...)"` would hang. Pass a known `--sock` path and set `MAPAE_SOCK` to it, or redirect stdout to a file and source that file after it is written. `SIGINT`, `SIGTERM`, and `SIGHUP` close the socket and unlink it.
+The daemon stays in the foreground and logs only to stderr. It prints ssh-agent-style `MAPAE_SOCK=...; export MAPAE_SOCK;` lines on stdout, but because it does not fork, `eval "$(agent-mapae agent ...)"` would hang. Pass a known `--sock` path and set `MAPAE_SOCK` to it, or redirect stdout to a file and source that file after it is written. `SIGINT`, `SIGTERM`, and `SIGHUP` close the socket and unlink it. Because `SIGHUP` also stops it, `nohup` does not keep it alive after the terminal closes; run it under a supervisor instead.
 
 The socket directory must be owned by the daemon's user with mode `0700`, so another user cannot connect. To let the agent's user connect, a separate-user deployment usually puts the socket in a directory owned by the daemon user and exposes it with filesystem ACLs or a container bind mount. Setting that up is up to the deployment.
 
@@ -65,8 +65,8 @@ Newline-delimited JSON, one request per line, one response line per request, in 
 
 Resource limits (all configurable in `startMapaeAgentDaemon`):
 
-- A line is at most 64 KiB (`maxMessageBytes`), and at most twice that is buffered per connection. Going over gets a `message_too_large` error, and the connection is destroyed once the error is flushed.
-- Each connection is served one request at a time. The daemon stops reading from a connection while a request is in flight and while a response waits for the client to read, so a client that sends without reading only blocks itself.
+- A line is at most 64 KiB (`maxMessageBytes`), and at most one line plus one 64 KiB socket read is buffered per connection. Going over gets a `message_too_large` error, and the connection is destroyed once the error is flushed.
+- Each connection is served one request at a time. The daemon stops reading from a connection while a request is in flight and while a response waits for the client to read, so a client that sends without reading only blocks itself. A client may half-close after sending (`printf ... | nc -U`); it still gets every response before the daemon ends the connection.
 - Connections beyond 32 (`maxConnections`) get a `too_many_connections` error and are closed.
 - A request line must be complete within 10 seconds of its first byte (`requestTimeoutMs`), so trickled bytes cannot hold a connection open. A connection with no traffic closes after 30 seconds (`idleTimeoutMs`).
 - The Control Plane check times out after 5 seconds (`serverTimeoutMs`), and a timeout fails closed.

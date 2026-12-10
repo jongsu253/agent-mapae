@@ -1,7 +1,7 @@
 import { randomBytes, sign as signBytes, type KeyObject } from "node:crypto";
 import { chmod, link, lstat, mkdir, unlink } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { decodeBase32, generateTotp, parseOtpAuthUri } from "@agent-mapae/provider-auth";
 import { agentPublicKeyOf, parseAgentPrivateKey } from "./keys.js";
 import {
@@ -193,8 +193,8 @@ export async function startMapaeAgentDaemon(
   const requestTimeoutMs = options.requestTimeoutMs ?? 10_000;
   const serverTimeoutMs = options.serverTimeoutMs ?? 5_000;
   const maxConnections = options.maxConnections ?? 32;
-  // At most one oversized-line check's worth of pipelined input is held per connection.
-  const maxBufferedBytes = maxMessageBytes * 2;
+  // One line plus one socket read (up to 64 KiB) of pipelined input is held per connection.
+  const maxBufferedBytes = maxMessageBytes + 64 * 1024;
   const baseServerUrl = options.serverUrl?.replace(/\/+$/, "");
 
   const claims = decodeTokenClaims(token);
@@ -390,6 +390,7 @@ export async function startMapaeAgentDaemon(
   function handleConnection(socket: Socket): void {
     let buffered: Buffer = Buffer.alloc(0);
     let busy = false;
+    let peerEnded = false;
     let lineDeadline: NodeJS.Timeout | undefined;
 
     const clearLineDeadline = () => {
@@ -443,6 +444,12 @@ export async function startMapaeAgentDaemon(
         busy = false;
       }
       if (socket.destroyed) return;
+      if (peerEnded) {
+        // The client half-closed: every complete line has been answered, so finish our side.
+        clearLineDeadline();
+        socket.end();
+        return;
+      }
       if (buffered.length > maxMessageBytes) {
         rejectOversized();
         return;
@@ -456,6 +463,10 @@ export async function startMapaeAgentDaemon(
     socket.setTimeout(idleTimeoutMs, () => socket.destroy());
     socket.on("error", () => socket.destroy());
     socket.on("close", clearLineDeadline);
+    socket.on("end", () => {
+      peerEnded = true;
+      void pump();
+    });
     socket.on("data", (chunk: Buffer) => {
       buffered = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk]);
       if (buffered.length > maxBufferedBytes) {
@@ -469,7 +480,9 @@ export async function startMapaeAgentDaemon(
   await prepareSocketPath(socketPath);
 
   const connections = new Set<Socket>();
-  const server: Server = createServer((socket) => {
+  // allowHalfOpen keeps our write side open after the client half-closes (`printf ... | nc -U`),
+  // so a request still waiting on the Control Plane gets its response before we end.
+  const server: Server = createServer({ allowHalfOpen: true }, (socket) => {
     if (connections.size >= maxConnections) {
       const res: AgentSocketResponse = {
         id: null,
@@ -489,17 +502,37 @@ export async function startMapaeAgentDaemon(
   // Bind to a temporary name, chmod it, then hard-link it into place. Node unlinks the bound
   // name on close, so binding the final path directly would let close() remove another
   // daemon's socket there; link() also refuses to replace a file that appeared meanwhile.
-  const bindPath = join(dirname(socketPath), `.mapae-${randomBytes(6).toString("hex")}.sock`);
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(bindPath, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
+  // The temporary name is never longer than the final name (socket paths are limited to about
+  // 104 bytes), so any path that fits as the final socket also fits while binding.
+  const hexChars = Math.max(1, Math.min(8, basename(socketPath).length - 1));
+  let bindPath = "";
+  for (let attempt = 0; ; attempt += 1) {
+    bindPath = join(dirname(socketPath), `.${randomBytes(4).toString("hex").slice(0, hexChars)}`);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(bindPath, () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      break;
+    } catch (err) {
+      if (errorCode(err) === "EADDRINUSE" && attempt < 8) continue;
+      if (errorCode(err) === "EINVAL" || errorCode(err) === "ENAMETOOLONG") {
+        throw new Error(`Socket path ${socketPath} is too long for a Unix socket`, { cause: err });
+      }
+      throw err;
+    }
+  }
+  let dev: number;
+  let ino: number;
   try {
     // The 0700 parent directory already blocks other users; 0600 is defense in depth.
     await chmod(bindPath, 0o600);
+    // Remember which file is ours (read before linking, so no other file can be recorded) so
+    // close() never unlinks another daemon's socket at this path.
+    ({ dev, ino } = await lstat(bindPath));
     await link(bindPath, socketPath);
   } catch (err) {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -510,8 +543,6 @@ export async function startMapaeAgentDaemon(
   } finally {
     await unlink(bindPath).catch(() => undefined);
   }
-  // Remember which file is ours so close() never unlinks another daemon's socket at this path.
-  const { dev, ino } = await lstat(socketPath);
 
   let closing: Promise<void> | undefined;
   return {
