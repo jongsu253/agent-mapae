@@ -7,7 +7,12 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { MapaeControlPlane } from "@agent-mapae/core";
+import {
+  MapaeControlPlane,
+  createMapaeFetch,
+  createMemoryReplayStore,
+  verifyMapaeRequest,
+} from "@agent-mapae/core";
 import { generateTotp } from "@agent-mapae/provider-auth";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 import {
@@ -218,6 +223,32 @@ describe("@agent-mapae/agent-socket daemon", () => {
       false,
     );
     assert.ok(buildAgentSignaturePayload("a2a-handshake", challenge).includes(0));
+  });
+
+  it("signs per-request Mapae proofs through createMapaeFetch that verifyMapaeRequest accepts once", async () => {
+    await start();
+    const c = client();
+    let seen: Headers | undefined;
+    const mapaeFetch = createMapaeFetch({
+      getToken: async () => (await c.present()).token,
+      sign: c.sign,
+      clock: () => FIXED_NOW,
+      fetch: async (_input, init) => {
+        seen = new Headers(init?.headers);
+        return new Response("ok");
+      },
+    });
+    await mapaeFetch("https://peer.example.com/v1/tasks", { method: "POST", body: "{}" });
+    const request = { method: "POST", url: "/v1/tasks", headers: seen! };
+    const options = {
+      jwks: fx.cp.getJwks(),
+      origin: "https://peer.example.com",
+      replayStore: createMemoryReplayStore({ now: () => FIXED_NOW.getTime() }),
+      now: FIXED_NOW,
+    };
+    assert.equal((await verifyMapaeRequest(request, options)).valid, true);
+    const replay = await verifyMapaeRequest(request, options);
+    assert.equal(replay.valid ? "valid" : replay.reason, "proof_replayed");
   });
 
   it("cannot be used to sign a JWS signing input such as a Mapae token", async () => {
