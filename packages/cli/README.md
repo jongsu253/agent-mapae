@@ -15,7 +15,17 @@ CLI, environment bootstrap, and HTTP Control Plane server for **agent-mapae** ([
 ## HTTP Endpoints
 
 - Public: `GET /health`, `GET /.well-known/jwks.json`, `POST /v1/verify`, A2A Agent Cards (below)
-- Protected by `MAPAE_API_KEY` (`Authorization: Bearer <token>`): `POST /v1/mapae`, `GET /v1/mapae/:id`, `POST /v1/mapae/:id/{reissue,suspend,resume,revoke}`, `GET /v1/audit`
+- Management routes accept `Authorization: Bearer <token>` for `POST /v1/mapae`, `GET /v1/mapae/:id`, `POST /v1/mapae/:id/{reissue,suspend,resume,revoke,retry-revocation}` and `GET /v1/audit`.
+
+`MAPAE_API_KEY` grants access to all organizations. `MAPAE_ORG_API_KEYS` is a nonempty JSON object mapping sponsor organization IDs to distinct Bearer keys. Either or both can be configured. Organization keys can issue only for their organization and read or change only its Mapaes. An organization audit request must include `?mapaeId=<owned-id>`. Public routes retain their existing visibility. Use independent random keys and omit unused variables.
+
+## Storage and recovery
+
+By default the server keeps state in memory. To persist it, set a management key and both `MAPAE_STORE_PATH` and `MAPAE_STORE_KEY` before starting `agent-mapae serve`. Use a private writable directory outside the checkout and a new filename, such as `/var/lib/mapae/state.sqlite`. Generate a separate 32-byte random key once with `openssl rand -base64 32`. Retain that key in a secret manager. Losing it makes the data unreadable.
+
+One server owns the SQLite file exclusively. The server synchronously writes an encrypted snapshot of signing keys, records and audit history, and a separate encrypted keychain snapshot. Each uses AES-256-GCM. Keep the issuer and key stable across restarts. Existing signing keys take precedence over startup algorithm flags. Storage and provider requests commit separately. An interrupted rotation recovers suspended. A failed state write stops issuance and online verification, and `GET /health` returns 503. Repair storage, restart and check the last committed record before retrying.
+
+Each provider call has a `MAPAE_PROVIDER_TIMEOUT_MS` deadline (default 10000). The remote operation may continue after the deadline. Revocation blocks online use before contacting providers. Inspect each `fanOut` result even on HTTP 200. To retry incomplete revocations on a revoked Mapae, send `POST /v1/mapae/:id/retry-revocation` with `{"actorId":"operator","reason":"provider recovered"}`. Keep the original provider configured. Completed bindings are skipped and an in-flight call is protected against duplicate submission within the process. Verify the remote state if a provider requires a token that has already been purged. Offline verification alone cannot reflect changes to lifecycle state.
 
 ## A2A Agent Cards
 

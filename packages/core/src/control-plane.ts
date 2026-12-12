@@ -12,7 +12,15 @@ import {
   type VerifyMapaeResult,
 } from "./crypto.js";
 import { assertTransition, InvalidTransitionError } from "./lifecycle.js";
-import { fanOutCapabilityAction, ProviderRegistry, type FanOutItemResult } from "./provider.js";
+import type { ControlPlaneStore } from "./persistence.js";
+import {
+  DEFAULT_PROVIDER_TIMEOUT_MS,
+  withProviderTimeout,
+  fanOutCapabilityAction,
+  ProviderRegistry,
+  type CapabilityProvider,
+  type FanOutItemResult,
+} from "./provider.js";
 import type {
   AgentIdentity,
   AuditEvent,
@@ -25,6 +33,8 @@ import type {
 export interface MapaeControlPlaneOptions {
   readonly issuer: string;
   readonly providers?: ProviderRegistry;
+  readonly store?: ControlPlaneStore;
+  readonly providerTimeoutMs?: number;
   readonly defaultTtlSeconds?: number;
   readonly signingAlgorithm?: SigningAlgorithm;
   readonly clock?: () => Date;
@@ -69,25 +79,113 @@ export interface VerifyOptions {
   readonly checkRevocation?: boolean;
 }
 
+function sameResource(previous: CapabilityBinding | undefined, next: CapabilityBinding): boolean {
+  return previous?.providerId === next.providerId && previous.externalRef === next.externalRef;
+}
+
+type NewAuditEvent = Omit<AuditEvent, "eventId">;
+
 export class MapaeControlPlane {
   private readonly issuer: string;
   private readonly registry: ProviderRegistry;
   private readonly defaultTtlSeconds: number;
-  private readonly defaultSigningAlgorithm: SigningAlgorithm;
+  private readonly store?: ControlPlaneStore;
+  private readonly providerTimeoutMs: number;
+  private storageFailed = false;
+  private readonly revoking = new Set<string>();
+  private readonly pendingRevocations = new Set<string>();
   private readonly clock: () => Date;
 
-  private readonly keys: SigningKeyPair[] = [];
+  private keys: readonly SigningKeyPair[];
   private readonly records = new Map<string, MapaeRecord>();
+  private readonly suspending = new WeakSet<MapaeRecord>();
   private readonly auditLog: AuditEvent[] = [];
 
   constructor(options: MapaeControlPlaneOptions) {
     this.issuer = options.issuer;
     this.registry = options.providers ?? new ProviderRegistry();
     this.defaultTtlSeconds = options.defaultTtlSeconds ?? 86400;
-    this.defaultSigningAlgorithm = options.signingAlgorithm ?? "EdDSA";
     this.clock = options.clock ?? (() => new Date());
+    this.providerTimeoutMs = options.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+    if (
+      !Number.isInteger(this.providerTimeoutMs) ||
+      this.providerTimeoutMs < 1 ||
+      this.providerTimeoutMs > 2_147_483_647
+    ) {
+      throw new RangeError("providerTimeoutMs must be a positive 32-bit integer");
+    }
+    this.store = options.store;
+    const state = this.store?.load();
+    if (!state) {
+      this.keys = [generateSigningKeyPair(undefined, this.clock(), options.signingAlgorithm)];
+      this.commit();
+      return;
+    }
+    if (state.issuer !== this.issuer) throw new Error("Control plane issuer mismatch");
+    this.keys = state.keys;
+    this.getActiveSigningKey();
+    this.auditLog = [...state.auditLog];
+    const recovery: NewAuditEvent[] = [];
+    for (const record of state.records) {
+      if (record.status !== "rotating") {
+        this.records.set(record.mapaeId, record);
+        continue;
+      }
+      const timestamp = this.clock().toISOString();
+      this.records.set(record.mapaeId, { ...record, status: "suspended", updatedAt: timestamp });
+      recovery.push({
+        mapaeId: record.mapaeId,
+        agentId: record.identity.agentId,
+        action: "mapae.suspended",
+        actorId: "control-plane",
+        timestamp,
+        detail: { reason: "Interrupted rotation" },
+      });
+    }
+    if (recovery.length) this.commit(undefined, recovery);
+  }
 
-    this.keys.push(generateSigningKeyPair(undefined, this.clock(), this.defaultSigningAlgorithm));
+  get available(): boolean {
+    return !this.storageFailed;
+  }
+
+  get signingAlgorithm(): SigningAlgorithm {
+    return this.getActiveSigningKey().alg;
+  }
+
+  private ensureAvailable(): void {
+    if (this.storageFailed) throw new Error("Control plane storage failed; reload required");
+  }
+
+  /** Publish state and audit together, only after the synchronous store accepts the snapshot. */
+  private commit(
+    record?: MapaeRecord,
+    events: readonly NewAuditEvent[] = [],
+    keys = this.keys,
+  ): void {
+    this.ensureAvailable();
+    const additions = events.map((event) => ({
+      eventId: `evt_${randomUUID().slice(0, 12)}`,
+      ...event,
+    }));
+    if (this.store) {
+      const records = new Map(this.records);
+      if (record) records.set(record.mapaeId, record);
+      try {
+        this.store.save({
+          issuer: this.issuer,
+          keys,
+          records: [...records.values()],
+          auditLog: [...this.auditLog, ...additions],
+        });
+      } catch (error) {
+        this.storageFailed = true;
+        throw error;
+      }
+    }
+    this.keys = keys;
+    if (record) this.records.set(record.mapaeId, record);
+    for (const event of additions) this.auditLog.push(event);
   }
 
   private getActiveSigningKey(): SigningKeyPair {
@@ -105,23 +203,26 @@ export class MapaeControlPlane {
   rotateSigningKey(actorId: string, algorithm?: SigningAlgorithm): SigningKeyPair {
     const now = this.clock();
     const current = this.getActiveSigningKey();
-    const idx = this.keys.findIndex((k) => k.kid === current.kid);
-    if (idx !== -1) {
-      this.keys[idx] = { ...current, retiredAt: now.toISOString() };
-    }
-
+    this.ensureAvailable();
     const nextAlg = algorithm ?? current.alg;
     const nextKey = generateSigningKeyPair(undefined, now, nextAlg);
-    this.keys.push(nextKey);
-
-    this.recordAudit({
-      mapaeId: "control-plane",
-      agentId: "control-plane",
-      action: "key.rotated",
-      actorId,
-      timestamp: now.toISOString(),
-      detail: { previousKid: current.kid, newKid: nextKey.kid, alg: nextAlg },
-    });
+    const keys = this.keys.map((key) =>
+      key === current ? { ...key, retiredAt: now.toISOString() } : key,
+    );
+    this.commit(
+      undefined,
+      [
+        {
+          mapaeId: "control-plane",
+          agentId: "control-plane",
+          action: "key.rotated",
+          actorId,
+          timestamp: now.toISOString(),
+          detail: { previousKid: current.kid, newKid: nextKey.kid, alg: nextAlg },
+        },
+      ],
+      [...keys, nextKey],
+    );
 
     return nextKey;
   }
@@ -129,6 +230,7 @@ export class MapaeControlPlane {
   async issue(request: IssueMapaeRequest): Promise<IssueMapaeResult> {
     const now = this.clock();
     const nowIso = now.toISOString();
+    this.ensureAvailable();
     const mapaeId = `mapae_${randomUUID().slice(0, 12)}`;
     const agentId = request.agentId ?? `agt_${randomUUID().slice(0, 12)}`;
 
@@ -144,8 +246,10 @@ export class MapaeControlPlane {
       createdAt: nowIso,
     };
 
-    const requestedKinds = request.capabilities ?? [];
-    const { bindings, partialFailures } = await this.provisionCapabilities(
+    const ttl = request.ttlSeconds ?? this.defaultTtlSeconds;
+    const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
+    const requestedKinds = [...new Set(request.capabilities)];
+    const { bindings, partialFailures, events, discard } = await this.provisionCapabilities(
       mapaeId,
       identity,
       requestedKinds,
@@ -153,9 +257,6 @@ export class MapaeControlPlane {
       request.actorId,
       now,
     );
-
-    const ttl = request.ttlSeconds ?? this.defaultTtlSeconds;
-    const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
 
     assertTransition("requested", "provisioning");
     assertTransition("provisioning", "active");
@@ -171,22 +272,28 @@ export class MapaeControlPlane {
       expiresAt,
     };
 
-    this.records.set(mapaeId, record);
-    this.recordAudit({
-      mapaeId,
-      agentId,
-      action: "mapae.issued",
-      actorId: request.actorId,
-      timestamp: nowIso,
-      detail: {
-        version: 1,
-        capabilities: requestedKinds,
-        partialFailures: partialFailures.length,
-      },
-    });
-
-    const token = this.signRecord(record, now);
-    return { record, token, partialFailures };
+    try {
+      const token = this.signRecord(record, now);
+      this.commit(record, [
+        ...events,
+        {
+          mapaeId,
+          agentId,
+          action: "mapae.issued",
+          actorId: request.actorId,
+          timestamp: nowIso,
+          detail: {
+            version: 1,
+            capabilities: requestedKinds,
+            partialFailures: partialFailures.length,
+          },
+        },
+      ]);
+      return { record, token, partialFailures };
+    } catch (error) {
+      await discard();
+      throw error;
+    }
   }
 
   async reissue(
@@ -198,116 +305,96 @@ export class MapaeControlPlane {
 
     const now = this.clock();
     const nowIso = now.toISOString();
-    const replaceKinds = options.replaceCapabilities ?? [];
-
-    let nextCapabilities: Partial<Record<CapabilityKind, CapabilityBinding>> = {
-      ...existing.capabilities,
-    };
-
-    if (replaceKinds.length > 0) {
-      const { bindings } = await this.provisionCapabilities(
-        mapaeId,
-        existing.identity,
-        replaceKinds,
-        options.capabilityConfigs,
-        options.actorId,
-        now,
-      );
-
-      // Re-check lifecycle state after async provisioning to prevent resurrecting a concurrently revoked/suspended Mapae.
-      const latest = this.records.get(mapaeId);
-      if (!latest || latest.status !== existing.status) {
-        await Promise.allSettled(
-          Object.entries(bindings).map(async ([kind, binding]) => {
-            if (!binding || binding.status === "failed") return;
-            const provider = this.registry.get(kind as CapabilityKind, binding.providerId);
-            if (provider) {
-              await provider.revoke(mapaeId, binding);
-            }
-          }),
-        );
-        throw new InvalidTransitionError(latest?.status ?? "revoked", "active");
-      }
-
-      // Revoke replaced provider bindings so old wallet/auth resources are not orphaned.
-      const replacedEntries = (
-        Object.entries(bindings) as Array<[CapabilityKind, CapabilityBinding | undefined]>
-      ).flatMap(([kind, newBinding]) => {
-        if (!newBinding || newBinding.status === "failed") return [];
-        const oldBinding = existing.capabilities[kind];
-        if (
-          !oldBinding ||
-          oldBinding.status === "revoked" ||
-          (oldBinding.providerId === newBinding.providerId &&
-            oldBinding.externalRef === newBinding.externalRef)
-        ) {
-          return [];
-        }
-        return [{ kind, oldBinding }];
-      });
-
-      if (replacedEntries.length > 0) {
-        const cleanupOutcomes = await Promise.allSettled(
-          replacedEntries.map(async ({ kind, oldBinding }) => {
-            const oldProvider = this.registry.get(kind, oldBinding.providerId);
-            if (!oldProvider) {
-              throw new Error(`No provider registered for ${kind}:${oldBinding.providerId}`);
-            }
-            await oldProvider.revoke(mapaeId, oldBinding);
-          }),
-        );
-
-        for (let i = 0; i < replacedEntries.length; i += 1) {
-          const { kind, oldBinding } = replacedEntries[i];
-          const outcome = cleanupOutcomes[i];
-          this.recordAudit({
-            mapaeId,
-            agentId: existing.identity.agentId,
-            action: outcome.status === "fulfilled" ? "capability.revoked" : "capability.failed",
-            actorId: options.actorId,
-            timestamp: nowIso,
-            detail: {
-              kind,
-              providerId: oldBinding.providerId,
-              replaced: true,
-              error:
-                outcome.status === "rejected"
-                  ? outcome.reason instanceof Error
-                    ? outcome.reason.message
-                    : String(outcome.reason)
-                  : undefined,
-            },
-          });
-        }
-      }
-
-      nextCapabilities = { ...nextCapabilities, ...bindings };
-    }
-
-    assertTransition("rotating", "active");
-
+    const replaceKinds = [...new Set(options.replaceCapabilities)];
     const ttl = options.ttlSeconds ?? this.defaultTtlSeconds;
-    const updated: MapaeRecord = {
-      ...existing,
-      version: existing.version + 1,
-      status: "active",
-      capabilities: nextCapabilities,
-      updatedAt: nowIso,
-      expiresAt: new Date(now.getTime() + ttl * 1000).toISOString(),
-    };
+    const expiresAt = new Date(now.getTime() + ttl * 1000).toISOString();
+    const nextCapabilities = { ...existing.capabilities };
+    let events: NewAuditEvent[] = [];
 
-    this.records.set(mapaeId, updated);
-    this.recordAudit({
-      mapaeId,
-      agentId: updated.identity.agentId,
-      action: "mapae.reissued",
-      actorId: options.actorId,
-      timestamp: nowIso,
-      detail: { version: updated.version, replaceCapabilities: replaceKinds },
-    });
+    let discard: (() => Promise<void>) | undefined;
+    try {
+      if (replaceKinds.length > 0) {
+        // Only one rotation can own the next version. Suspend and revoke can still preempt it.
+        const rotating: MapaeRecord = { ...existing, status: "rotating", updatedAt: nowIso };
+        this.commit(rotating);
+        const provisioned = await this.provisionCapabilities(
+          mapaeId,
+          existing.identity,
+          replaceKinds,
+          options.capabilityConfigs,
+          options.actorId,
+          now,
+        );
 
-    const token = this.signRecord(updated, now);
-    return { record: updated, token };
+        const { bindings } = provisioned;
+        events = provisioned.events;
+        discard = provisioned.discard;
+        const latest = this.requireRecord(mapaeId);
+        if (latest !== rotating) {
+          const abandoned = Object.values(bindings).filter(
+            (binding) =>
+              binding.status !== "failed" &&
+              (latest.status === "revoked" ||
+                !sameResource(latest.capabilities[binding.kind], binding)),
+          );
+          this.commit(undefined, events);
+          discard = undefined;
+          await this.cleanupBindings(mapaeId, existing.identity, abandoned, options.actorId, false);
+          throw new InvalidTransitionError(latest.status, "active");
+        }
+
+        const replaced: CapabilityBinding[] = [];
+        for (const kind of replaceKinds) {
+          const next = bindings[kind];
+          const previous = existing.capabilities[kind];
+          if (!next || (next.status === "failed" && previous)) continue;
+          nextCapabilities[kind] = next;
+          if (previous && previous.status !== "revoked" && !sameResource(previous, next)) {
+            replaced.push(previous);
+          }
+        }
+
+        if (replaced.length > 0) {
+          // A kill switch during cleanup must reach the new resources immediately.
+          const swapped = { ...rotating, capabilities: nextCapabilities };
+          this.commit(swapped, events);
+          discard = undefined;
+          events = [];
+          await this.cleanupBindings(mapaeId, existing.identity, replaced, options.actorId, true);
+          const current = this.requireRecord(mapaeId);
+          if (current !== swapped) {
+            throw new InvalidTransitionError(current.status, "active");
+          }
+        }
+      }
+
+      assertTransition("rotating", "active");
+      const updated: MapaeRecord = {
+        ...existing,
+        version: existing.version + 1,
+        status: "active",
+        capabilities: nextCapabilities,
+        updatedAt: nowIso,
+        expiresAt,
+      };
+
+      const token = this.signRecord(updated, now);
+      this.commit(updated, [
+        ...events,
+        {
+          mapaeId,
+          agentId: updated.identity.agentId,
+          action: "mapae.reissued",
+          actorId: options.actorId,
+          timestamp: nowIso,
+          detail: { version: updated.version, replaceCapabilities: replaceKinds },
+        },
+      ]);
+      return { record: updated, token };
+    } catch (error) {
+      if (discard) await discard();
+      throw error;
+    }
   }
 
   async suspend(
@@ -319,15 +406,20 @@ export class MapaeControlPlane {
 
     const now = this.clock();
     const nowIso = now.toISOString();
+    const suspending: MapaeRecord = { ...existing, status: "suspended", updatedAt: nowIso };
+    this.suspending.add(suspending);
+    this.commit(suspending);
     const { capabilities, results } = await fanOutCapabilityAction(
       "suspend",
       existing,
       this.registry,
       now,
+      { timeoutMs: this.providerTimeoutMs },
     );
 
+    const events: NewAuditEvent[] = [];
     for (const item of results) {
-      this.recordAudit({
+      events.push({
         mapaeId,
         agentId: existing.identity.agentId,
         action: item.ok ? "capability.suspended" : "capability.failed",
@@ -337,22 +429,24 @@ export class MapaeControlPlane {
       });
     }
 
-    const updated: MapaeRecord = {
-      ...existing,
-      status: "suspended",
-      capabilities,
-      updatedAt: nowIso,
-    };
+    const current = this.requireRecord(mapaeId);
+    if (current !== suspending) {
+      this.commit(undefined, events);
+      throw new InvalidTransitionError(current.status, "suspended");
+    }
+    const updated: MapaeRecord = { ...suspending, capabilities };
 
-    this.records.set(mapaeId, updated);
-    this.recordAudit({
-      mapaeId,
-      agentId: updated.identity.agentId,
-      action: "mapae.suspended",
-      actorId: options.actorId,
-      timestamp: nowIso,
-      detail: { reason: options.reason },
-    });
+    this.commit(updated, [
+      ...events,
+      {
+        mapaeId,
+        agentId: updated.identity.agentId,
+        action: "mapae.suspended",
+        actorId: options.actorId,
+        timestamp: nowIso,
+        detail: { reason: options.reason },
+      },
+    ]);
 
     return { record: updated, fanOut: results };
   }
@@ -362,6 +456,9 @@ export class MapaeControlPlane {
     options: LifecycleActionOptions,
   ): { readonly record: MapaeRecord; readonly token: string } {
     const existing = this.requireRecord(mapaeId);
+    if (existing.status !== "suspended" || this.suspending.has(existing)) {
+      throw new InvalidTransitionError(existing.status, "active");
+    }
     assertTransition(existing.status, "active");
 
     const now = this.clock();
@@ -373,17 +470,17 @@ export class MapaeControlPlane {
       updatedAt: nowIso,
     };
 
-    this.records.set(mapaeId, updated);
-    this.recordAudit({
-      mapaeId,
-      agentId: updated.identity.agentId,
-      action: "mapae.resumed",
-      actorId: options.actorId,
-      timestamp: nowIso,
-      detail: { version: updated.version, reason: options.reason },
-    });
-
     const token = this.signRecord(updated, now);
+    this.commit(updated, [
+      {
+        mapaeId,
+        agentId: updated.identity.agentId,
+        action: "mapae.resumed",
+        actorId: options.actorId,
+        timestamp: nowIso,
+        detail: { version: updated.version, reason: options.reason },
+      },
+    ]);
     return { record: updated, token };
   }
 
@@ -396,47 +493,80 @@ export class MapaeControlPlane {
 
     const now = this.clock();
     const nowIso = now.toISOString();
-    const { capabilities, results } = await fanOutCapabilityAction(
-      "revoke",
-      existing,
-      this.registry,
-      now,
-    );
-
-    for (const item of results) {
-      this.recordAudit({
-        mapaeId,
-        agentId: existing.identity.agentId,
-        action: item.ok ? "capability.revoked" : "capability.failed",
-        actorId: options.actorId,
-        timestamp: nowIso,
-        detail: { kind: item.kind, providerId: item.providerId, error: item.error },
-      });
-    }
-
-    const updated: MapaeRecord = {
+    const revoked: MapaeRecord = {
       ...existing,
       status: "revoked",
-      capabilities,
       updatedAt: nowIso,
       revokedAt: nowIso,
       revocationReason: options.reason,
     };
+    this.commit(revoked, [
+      {
+        mapaeId,
+        agentId: existing.identity.agentId,
+        action: "mapae.revoked",
+        actorId: options.actorId,
+        timestamp: nowIso,
+        detail: { reason: options.reason },
+      },
+    ]);
+    return this.propagateRevocation(revoked, options.actorId, now);
+  }
 
-    this.records.set(mapaeId, updated);
-    this.recordAudit({
-      mapaeId,
-      agentId: updated.identity.agentId,
-      action: "mapae.revoked",
-      actorId: options.actorId,
-      timestamp: nowIso,
-      detail: { reason: options.reason },
-    });
+  async retryFailedRevocations(
+    mapaeId: string,
+    options: LifecycleActionOptions,
+  ): Promise<{ readonly record: MapaeRecord; readonly fanOut: readonly FanOutItemResult[] }> {
+    const record = this.requireRecord(mapaeId);
+    if (record.status !== "revoked" || this.revoking.has(mapaeId)) {
+      throw new InvalidTransitionError(record.status, "revoked");
+    }
+    const now = this.clock();
+    this.commit(undefined, [
+      {
+        mapaeId,
+        agentId: record.identity.agentId,
+        action: "mapae.revocation_retried",
+        actorId: options.actorId,
+        timestamp: now.toISOString(),
+        detail: { reason: options.reason },
+      },
+    ]);
+    return this.propagateRevocation(record, options.actorId, now);
+  }
 
-    return { record: updated, fanOut: results };
+  private async propagateRevocation(record: MapaeRecord, actorId: string, now: Date) {
+    const { mapaeId } = record;
+    this.revoking.add(mapaeId);
+    try {
+      const { results } = await fanOutCapabilityAction("revoke", record, this.registry, now, {
+        timeoutMs: this.providerTimeoutMs,
+        pendingRevocations: this.pendingRevocations,
+        onResult: (item, late) => {
+          // Persist each acknowledgement independently, including late completions.
+          const current = this.requireRecord(mapaeId);
+          const timestamp = this.clock().toISOString();
+          const capabilities = { ...current.capabilities, [item.kind]: item.binding };
+          this.commit({ ...current, capabilities, updatedAt: timestamp }, [
+            {
+              mapaeId,
+              agentId: current.identity.agentId,
+              action: item.ok ? "capability.revoked" : "capability.failed",
+              actorId,
+              timestamp,
+              detail: { kind: item.kind, providerId: item.providerId, error: item.error, late },
+            },
+          ]);
+        },
+      });
+      return { record: this.requireRecord(mapaeId), fanOut: results };
+    } finally {
+      this.revoking.delete(mapaeId);
+    }
   }
 
   async verify(token: string, options: VerifyOptions = {}): Promise<VerifyMapaeResult> {
+    if (this.storageFailed) return { valid: false, reason: "revoked" };
     return verifyMapaeToken(token, {
       jwks: this.getJwks(),
       expectedIssuer: options.expectedIssuer ?? this.issuer,
@@ -446,15 +576,13 @@ export class MapaeControlPlane {
           ? undefined
           : (mapaeId, version) => {
               const rec = this.records.get(mapaeId);
-              if (!rec) return false;
-              return (
-                rec.status === "revoked" || rec.status === "suspended" || rec.version !== version
-              );
+              return rec?.status !== "active" || rec.version !== version;
             },
     });
   }
 
   getMapae(mapaeId: string): MapaeRecord | undefined {
+    this.ensureAvailable();
     return this.records.get(mapaeId);
   }
 
@@ -466,7 +594,7 @@ export class MapaeControlPlane {
   }
 
   private requireRecord(mapaeId: string): MapaeRecord {
-    const rec = this.records.get(mapaeId);
+    const rec = this.getMapae(mapaeId);
     if (!rec) {
       throw new Error(`Mapae not found: ${mapaeId}`);
     }
@@ -511,6 +639,78 @@ export class MapaeControlPlane {
     return signMapaeToken(claims, this.getActiveSigningKey());
   }
 
+  private isResourceInUse(mapaeId: string, binding: CapabilityBinding): boolean {
+    for (const record of this.records.values()) {
+      if (record.status === "revoked") continue;
+      if (record.mapaeId !== mapaeId && binding.externalRef === undefined) continue;
+      const current = record.capabilities[binding.kind];
+      if (
+        current &&
+        current.status !== "revoked" &&
+        // A failed suspension can still point to a live resource.
+        (current.status !== "failed" || current.externalRef !== undefined) &&
+        sameResource(current, binding)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async revokeBinding(
+    mapaeId: string,
+    binding: CapabilityBinding,
+    provider: CapabilityProvider,
+  ): Promise<void> {
+    const result = await withProviderTimeout(
+      provider.revoke(mapaeId, binding, "binding"),
+      this.providerTimeoutMs,
+    );
+    if (result.status !== "revoked") throw new Error(result.error ?? "Binding cleanup failed");
+  }
+
+  private async cleanupBindings(
+    mapaeId: string,
+    identity: AgentIdentity,
+    bindings: readonly CapabilityBinding[],
+    actorId: string,
+    replaced: boolean,
+  ): Promise<void> {
+    const outcomes = await Promise.allSettled(
+      bindings.map(async (binding) => {
+        const { kind, providerId } = binding;
+        const provider = this.registry.get(kind, providerId);
+        if (!provider) {
+          throw new Error(`No provider registered for ${kind}:${providerId}`);
+        }
+        await this.revokeBinding(mapaeId, binding, provider);
+      }),
+    );
+    const events: NewAuditEvent[] = [];
+    for (const [index, outcome] of outcomes.entries()) {
+      const { kind, providerId } = bindings[index];
+      events.push({
+        mapaeId,
+        agentId: identity.agentId,
+        action: outcome.status === "fulfilled" ? "capability.revoked" : "capability.failed",
+        actorId,
+        timestamp: this.clock().toISOString(),
+        detail: {
+          kind,
+          providerId,
+          replaced,
+          error:
+            outcome.status === "rejected"
+              ? outcome.reason instanceof Error
+                ? outcome.reason.message
+                : String(outcome.reason)
+              : undefined,
+        },
+      });
+    }
+    if (events.length && !this.storageFailed) this.commit(undefined, events);
+  }
+
   private async provisionCapabilities(
     mapaeId: string,
     identity: AgentIdentity,
@@ -521,53 +721,64 @@ export class MapaeControlPlane {
     actorId: string,
     now: Date,
   ): Promise<{
+    readonly discard: () => Promise<void>;
+    readonly events: NewAuditEvent[];
     readonly bindings: Partial<Record<CapabilityKind, CapabilityBinding>>;
     readonly partialFailures: Array<{ readonly kind: CapabilityKind; readonly error: string }>;
   }> {
+    const events: NewAuditEvent[] = [];
     const bindings: Partial<Record<CapabilityKind, CapabilityBinding>> = {};
     const partialFailures: Array<{ readonly kind: CapabilityKind; readonly error: string }> = [];
     const nowIso = now.toISOString();
 
+    const providers = kinds.map((kind) => this.registry.get(kind));
     const settled = await Promise.allSettled(
-      kinds.map(async (kind) => {
-        const provider = this.registry.get(kind);
+      kinds.map(async (kind, index) => {
+        const provider = providers[index];
         if (!provider) {
           throw new Error(`No provider registered for ${kind}`);
         }
-        const binding = await provider.provision({
-          mapaeId,
-          identity,
-          config: configs?.[kind],
-        });
-        return { kind, binding };
+        return withProviderTimeout(
+          provider.provision({ mapaeId, identity, config: configs?.[kind] }),
+          this.providerTimeoutMs,
+          async (late) => {
+            if (late.status === "failed" || late.status === "revoked") return;
+            if (this.isResourceInUse(mapaeId, late)) return;
+            if (this.storageFailed) return this.revokeBinding(mapaeId, late, provider);
+            await this.cleanupBindings(mapaeId, identity, [late], actorId, false);
+          },
+        );
       }),
     );
 
     for (let i = 0; i < kinds.length; i += 1) {
       const kind = kinds[i];
       const outcome = settled[i];
-      if (outcome.status === "fulfilled") {
-        bindings[kind] = outcome.value.binding;
-        this.recordAudit({
+      const binding: CapabilityBinding =
+        outcome.status === "fulfilled"
+          ? outcome.value
+          : {
+              kind,
+              providerId: providers[i]?.providerId ?? "unregistered",
+              status: "failed",
+              updatedAt: nowIso,
+              error:
+                outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+            };
+      bindings[kind] = binding;
+      if (binding.status !== "failed") {
+        events.push({
           mapaeId,
           agentId: identity.agentId,
           action: "capability.provisioned",
           actorId,
           timestamp: nowIso,
-          detail: { kind, providerId: outcome.value.binding.providerId },
+          detail: { kind, providerId: binding.providerId },
         });
       } else {
-        const message =
-          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
-        bindings[kind] = {
-          kind,
-          providerId: this.registry.get(kind)?.providerId ?? "unregistered",
-          status: "failed",
-          updatedAt: nowIso,
-          error: message,
-        };
+        const message = binding.error ?? `Provisioning failed for ${kind}:${binding.providerId}`;
         partialFailures.push({ kind, error: message });
-        this.recordAudit({
+        events.push({
           mapaeId,
           agentId: identity.agentId,
           action: "capability.failed",
@@ -578,13 +789,22 @@ export class MapaeControlPlane {
       }
     }
 
-    return { bindings, partialFailures };
-  }
+    // Only the adapter that allocated the resource can safely undo publication failure.
+    // No audit write is possible when the store is unavailable.
+    const discard = async () => {
+      await Promise.allSettled(
+        kinds.map(async (kind, i) => {
+          const binding = bindings[kind];
+          const provider = providers[i];
+          if (!binding || !provider || binding.status === "failed" || binding.status === "revoked")
+            return;
+          if (!this.isResourceInUse(mapaeId, binding)) {
+            await this.revokeBinding(mapaeId, binding, provider);
+          }
+        }),
+      );
+    };
 
-  private recordAudit(event: Omit<AuditEvent, "eventId">): void {
-    this.auditLog.push({
-      eventId: `evt_${randomUUID().slice(0, 12)}`,
-      ...event,
-    });
+    return { bindings, partialFailures, events, discard };
   }
 }

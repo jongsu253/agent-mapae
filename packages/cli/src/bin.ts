@@ -1,12 +1,9 @@
 #!/usr/bin/env node
 import { createMapaeSocketClient, generateAgentKeyFile } from "@agent-mapae/agent-socket";
-import { MapaeControlPlane, ProviderRegistry, type SigningAlgorithm } from "@agent-mapae/core";
-import { AgentKeychain } from "@agent-mapae/provider-auth";
 import { runAgentDaemon } from "./agent.js";
 import { runDemo } from "./demo.js";
-import { loadProvidersFromEnv } from "./env.js";
+import { createServerFromEnv } from "./env.js";
 import { runOtp, runVerify, runWhoami } from "./holder.js";
-import { createMapaeHttpServer } from "./server.js";
 
 const args = process.argv.slice(2);
 
@@ -58,50 +55,33 @@ if (command === "demo") {
     process.exit(1);
   }
 
-  const host = readFlagValue("--host") ?? process.env.HOST ?? "127.0.0.1";
-  const issuer =
-    readFlagValue("--issuer") ?? process.env.MAPAE_ISSUER ?? "https://mapae.example.org";
-  const pqc = args.includes("--pqc") || process.env.MAPAE_SIGNING_ALGORITHM === "ML-DSA-65";
-  const signingAlgorithm: SigningAlgorithm = pqc ? "ML-DSA-65" : "EdDSA";
-  const apiKey = process.env.MAPAE_API_KEY;
-  const maxWalletBudgetUsd = process.env.MAPAE_MAX_WALLET_BUDGET_USD
-    ? Number(process.env.MAPAE_MAX_WALLET_BUDGET_USD)
-    : 1000;
-
-  const registry = new ProviderRegistry();
-  const controlPlane = new MapaeControlPlane({ issuer, signingAlgorithm, providers: registry });
-  const keychain = new AgentKeychain(controlPlane);
-  const { activeProviders, hasRealProvider } = loadProvidersFromEnv(process.env, {
-    registry,
-    keychain,
-  });
-
-  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
-  const allowUnauthenticated =
-    args.includes("--allow-unauthenticated") || process.env.MAPAE_ALLOW_UNAUTHENTICATED === "true";
-  if ((hasRealProvider || !isLoopback) && !apiKey && !allowUnauthenticated) {
+  let configured;
+  try {
+    configured = createServerFromEnv({
+      ...process.env,
+      HOST: readFlagValue("--host") ?? process.env.HOST,
+      MAPAE_ISSUER: readFlagValue("--issuer") ?? process.env.MAPAE_ISSUER,
+      ...(args.includes("--pqc") && { MAPAE_SIGNING_ALGORITHM: "ML-DSA-65" }),
+      ...(args.includes("--a2a-cards") && { MAPAE_A2A_CARDS: "true" }),
+      ...(args.includes("--allow-unauthenticated") && { MAPAE_ALLOW_UNAUTHENTICATED: "true" }),
+    });
+  } catch (err) {
     console.error(
-      "Refusing to start without MAPAE_API_KEY when real providers are enabled or binding to a non-loopback host. Set MAPAE_API_KEY or pass --allow-unauthenticated for local testing.",
+      `agent-mapae serve: ${err instanceof Error ? err.message : "Invalid server configuration"}`,
     );
     process.exit(1);
   }
-
-  const { server } = createMapaeHttpServer({
-    issuer,
-    signingAlgorithm,
-    providers: registry,
-    controlPlane,
-    apiKey,
-    maxWalletBudgetUsd,
-    agentCards:
-      args.includes("--a2a-cards") || process.env.MAPAE_A2A_CARDS === "true" ? {} : undefined,
-  });
-
+  const { server, host, signingAlgorithm, authenticated, activeProviders } = configured;
   server.listen(port, host, () => {
+    const address = server.address();
+    const boundPort = address && typeof address !== "string" ? address.port : port;
     console.log(
-      `agent-mapae control plane listening on http://${host}:${port} (alg=${signingAlgorithm}, auth=${apiKey ? "bearer" : "open-local"}, providers=${JSON.stringify(activeProviders)})`,
+      `agent-mapae control plane listening on http://${host}:${boundPort} (alg=${signingAlgorithm}, auth=${authenticated ? "bearer" : "open-local"}, providers=${JSON.stringify(activeProviders)})`,
     );
   });
+  const shutdown = () => server.close();
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 } else if (command === "whoami") {
   const explicitToken = readFlagValue("--token");
   const socketPath = process.env.MAPAE_SOCK;

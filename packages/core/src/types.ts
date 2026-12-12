@@ -57,6 +57,7 @@ export type AuditAction =
   | "mapae.suspended"
   | "mapae.resumed"
   | "mapae.revoked"
+  | "mapae.revocation_retried"
   | "capability.provisioned"
   | "capability.failed"
   | "capability.suspended"

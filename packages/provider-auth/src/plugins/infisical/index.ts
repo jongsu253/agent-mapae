@@ -1,3 +1,4 @@
+import { requestRevocation, RevocationError } from "../../revocation.js";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 import type { SecretVault } from "../../keychain.js";
 
@@ -168,6 +169,7 @@ export function createInfisicalMachineIdentityConnector(
 
   return {
     service: "infisical",
+    revocation: "reference",
 
     async connect(context) {
       const createIdentityRes = await fetchFn(`${siteUrl}/api/v1/identities`, {
@@ -275,17 +277,21 @@ export function createInfisicalMachineIdentityConnector(
     },
 
     async revoke(binding) {
-      const identityId = String(binding.metadata?.identityId ?? "");
-      if (!identityId) {
-        return;
+      const identityId =
+        binding.metadata?.identityId ??
+        binding.externalRef?.match(/^infisical:identity:([\w-]+)$/)?.[1];
+      if (typeof identityId !== "string" || !identityId) {
+        throw new RevocationError("Missing Infisical identity ID. Manual verification required.");
       }
-      const res = await fetchFn(`${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`, {
-        method: "DELETE",
-        headers: headers(),
-      });
-      if (!res.ok && res.status !== 404) {
-        throw new Error(`Infisical delete Machine Identity failed: ${await readHttpError(res)}`);
-      }
+      await requestRevocation(
+        fetchFn,
+        `${siteUrl}/api/v1/identities/${encodeURIComponent(identityId)}`,
+        {
+          method: "DELETE",
+          headers: headers(),
+        },
+        [404],
+      );
     },
   };
 }

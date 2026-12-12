@@ -17,7 +17,12 @@ export interface CapabilityProvider {
   readonly providerId: string;
   provision(context: ProvisionContext): Promise<CapabilityBinding>;
   suspend(mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBinding>;
-  revoke(mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBinding>;
+  /** Defaults to full Mapae revocation. Replacement cleanup targets only the supplied binding. */
+  revoke(
+    mapaeId: string,
+    binding: CapabilityBinding,
+    scope?: "binding" | "mapae",
+  ): Promise<CapabilityBinding>;
   getStatus(mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBindingStatus>;
 }
 
@@ -53,7 +58,7 @@ export class ProviderRegistry {
   }
 
   get(kind: CapabilityKind, providerId?: string): CapabilityProvider | undefined {
-    if (providerId) {
+    if (providerId !== undefined) {
       return this.byId.get(ProviderRegistry.key(kind, providerId));
     }
     const defaultId = this.defaults.get(kind);
@@ -78,6 +83,38 @@ export interface FanOutItemResult {
   readonly error?: string;
 }
 
+export const DEFAULT_PROVIDER_TIMEOUT_MS = 10_000;
+
+/** The deadline bounds the caller's wait. Adapters may still complete after it. */
+export async function withProviderTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs: number,
+  onLateSuccess?: (value: T) => void | Promise<void>,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Provider timed out after ${timeoutMs}ms`));
+      if (onLateSuccess) {
+        // The original call already failed. Detached cleanup records its own outcome.
+        void operation.then(onLateSuccess).catch(() => {});
+      }
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([operation, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface FanOutOptions {
+  readonly timeoutMs?: number;
+  /** Keep the lock until the adapter settles, even if our deadline expires first. */
+  readonly pendingRevocations?: Set<string>;
+  readonly onResult?: (result: FanOutItemResult, late: boolean) => void;
+}
+
 /**
  * Propagates suspend or revoke across all bound capabilities without letting
  * a single provider failure block other providers or the control plane state.
@@ -87,75 +124,77 @@ export async function fanOutCapabilityAction(
   record: MapaeRecord,
   registry: ProviderRegistry,
   now: Date = new Date(),
+  options: FanOutOptions = {},
 ): Promise<{
   readonly capabilities: Readonly<Partial<Record<CapabilityKind, CapabilityBinding>>>;
   readonly results: readonly FanOutItemResult[];
 }> {
-  const entries = Object.entries(record.capabilities) as Array<
-    [CapabilityKind, CapabilityBinding | undefined]
-  >;
-
-  const updated: Partial<Record<CapabilityKind, CapabilityBinding>> = {
-    ...record.capabilities,
-  };
+  const updated = { ...record.capabilities };
+  const bindings = Object.values(record.capabilities).filter(
+    (binding) => binding !== undefined && (action !== "revoke" || binding.status !== "revoked"),
+  );
 
   const settled = await Promise.allSettled(
-    entries
-      .filter((entry): entry is [CapabilityKind, CapabilityBinding] => entry[1] !== undefined)
-      .map(async ([kind, binding]): Promise<FanOutItemResult> => {
-        const provider = registry.get(kind, binding.providerId);
-        if (!provider) {
-          const error = `No provider registered for ${kind}:${binding.providerId}`;
-          return {
-            kind,
-            providerId: binding.providerId,
-            ok: false,
-            error,
-            binding: {
-              ...binding,
-              status: "failed",
-              updatedAt: now.toISOString(),
-              error,
-            },
-          };
+    bindings.map(async (binding): Promise<FanOutItemResult> => {
+      const { kind, providerId } = binding;
+      const success = (next: CapabilityBinding): FanOutItemResult => {
+        const expected = action === "revoke" ? "revoked" : "suspended";
+        if (next.status !== expected) {
+          throw new Error(next.error ?? `Provider returned ${next.status} on ${action}`);
         }
+        const { error: _error, ...clean } = next;
+        return { kind, providerId, ok: true, binding: { ...clean, kind, providerId } };
+      };
 
-        try {
-          const nextBinding =
-            action === "suspend"
-              ? await provider.suspend(record.mapaeId, binding)
-              : await provider.revoke(record.mapaeId, binding);
-          return {
-            kind,
-            providerId: provider.providerId,
-            ok: true,
-            binding: nextBinding,
-          };
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          return {
-            kind,
-            providerId: provider.providerId,
-            ok: false,
-            error: message,
-            binding: {
-              ...binding,
-              status: "failed",
-              updatedAt: now.toISOString(),
-              error: message,
-            },
-          };
-        }
-      }),
+      const failure = (err: unknown): FanOutItemResult => {
+        const error = err instanceof Error ? err.message : String(err);
+        return {
+          kind,
+          providerId,
+          ok: false,
+          error,
+          binding: { ...binding, status: "failed", updatedAt: now.toISOString(), error },
+        };
+      };
+
+      let result: FanOutItemResult;
+      try {
+        const provider = registry.get(kind, providerId);
+        if (!provider) throw new Error(`No provider registered for ${kind}:${providerId}`);
+        const locks = action === "revoke" ? options.pendingRevocations : undefined;
+        const key = `${record.mapaeId}:${kind}`;
+        if (locks?.has(key)) throw new Error("Provider revocation is still in progress");
+        const operation =
+          action === "suspend"
+            ? provider.suspend(record.mapaeId, binding)
+            : provider.revoke(record.mapaeId, binding);
+        locks?.add(key);
+        // Preserve a late failure too. A provider can confirm remote revocation but
+        // still need local cleanup, which must survive until the next explicit retry.
+        const outcome = operation
+          .then(success)
+          .catch(failure)
+          .finally(() => locks?.delete(key));
+        result = await withProviderTimeout(
+          outcome,
+          options.timeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS,
+          (late) => options.onResult?.(late, true),
+        );
+      } catch (err) {
+        result = failure(err);
+      }
+
+      // Persistence errors must reach the caller, not turn into provider failures.
+      options.onResult?.(result, false);
+      return result;
+    }),
   );
 
   const results: FanOutItemResult[] = [];
   for (const outcome of settled) {
-    if (outcome.status === "fulfilled") {
-      results.push(outcome.value);
-      updated[outcome.value.kind] = outcome.value.binding;
-    }
+    if (outcome.status === "rejected") throw outcome.reason;
+    results.push(outcome.value);
+    updated[outcome.value.kind] = outcome.value.binding;
   }
-
   return { capabilities: updated, results };
 }

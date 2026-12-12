@@ -1,3 +1,4 @@
+import { requestRevocation, requireRevocationToken } from "../../revocation.js";
 import { createSign } from "node:crypto";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
@@ -35,6 +36,7 @@ export function createGoogleServiceAccountConnector(options: {
 
   return {
     service: "google",
+    revocation: "token",
     async connect() {
       const form = new URLSearchParams({
         grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
@@ -62,16 +64,18 @@ export function createGoogleServiceAccountConnector(options: {
       return storedSecret ? binding.status : "revoked";
     },
     async revoke(_binding, storedSecret) {
-      if (!storedSecret) return;
+      requireRevocationToken(storedSecret);
       const form = new URLSearchParams({ token: storedSecret });
-      const res = await fetchFn(revokeUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-      });
-      if (!res.ok && res.status !== 400) {
-        throw new Error(`Google OAuth revoke failed: ${await readHttpError(res)}`);
-      }
+      await requestRevocation(
+        fetchFn,
+        revokeUrl,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        },
+        [400],
+      );
     },
   };
 }

@@ -1,4 +1,4 @@
-import { describe, it } from "vitest";
+import { describe, it, vi } from "vitest";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import {
@@ -7,6 +7,8 @@ import {
   verifyMapaeAgentCard,
   type A2aAgentCard,
   type FetchLike,
+  type IssueMapaeResult,
+  type VerifyMapaeResult,
 } from "@agent-mapae/core";
 import { createMapaeHttpServer, type MapaeHttpServerOptions } from "./server.js";
 
@@ -24,7 +26,164 @@ async function withServer(
   }
 }
 
+function postJson(url: string, body: unknown): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 describe("Mapae HTTP Control Plane server", () => {
+  const sponsor = { organizationId: "org_1", sponsorId: "usr_1" };
+  const issueRequest = { name: "Zero", sponsor, actorId: "usr_1" };
+
+  it.each([
+    { sponsor: {} },
+    { sponsor: [] },
+    { sponsor: "org_1" },
+    ...[undefined, " \t", 42].flatMap((value) => [
+      { name: value },
+      { actorId: value },
+      { sponsor: { ...sponsor, organizationId: value } },
+      { sponsor: { ...sponsor, sponsorId: value } },
+    ]),
+    { sponsor: { ...sponsor, domain: " " } },
+    { sponsor: { ...sponsor, domain: null } },
+    { agentId: "" },
+    { agentId: ["agt_1"] },
+    { publicKey: [`ed25519:${"A".repeat(43)}`] },
+    { capabilityConfigs: [] },
+    { capabilityConfigs: { email: null } },
+  ])("rejects invalid issuance fields before provisioning: %o", async (fields) => {
+    await withServer({}, async (baseUrl, { controlPlane }) => {
+      const issue = vi.spyOn(controlPlane, "issue");
+      const response = await postJson(`${baseUrl}/v1/mapae`, {
+        ...issueRequest,
+        capabilities: ["email"],
+        ...fields,
+      });
+      assert.equal(response.status, 400);
+      assert.equal(issue.mock.calls.length, 0);
+      assert.deepEqual(controlPlane.getAuditLog(), []);
+    });
+  });
+
+  it("preserves the requested identity in the record and verified token", async () => {
+    const issuer = "https://mapae.local";
+    await withServer({ issuer }, async (baseUrl) => {
+      const agentId = "agt_1";
+      const identitySponsor = { ...sponsor, domain: "acme.example" };
+      const response = await postJson(`${baseUrl}/v1/mapae`, {
+        ...issueRequest,
+        agentId,
+        sponsor: identitySponsor,
+      });
+      assert.equal(response.status, 201);
+      const { record, token } = (await response.json()) as IssueMapaeResult;
+      assert.equal(record.identity.agentId, agentId);
+      assert.deepEqual(record.identity.sponsor, identitySponsor);
+      const verified = await postJson(`${baseUrl}/v1/verify`, {
+        token,
+        expectedIssuer: issuer,
+        checkRevocation: true,
+      });
+      assert.equal(verified.status, 200);
+      const result = (await verified.json()) as VerifyMapaeResult;
+      assert.equal(result.valid, true);
+      assert.equal(result.claims.sub, agentId);
+      assert.equal(result.claims.name, issueRequest.name);
+      assert.deepEqual(result.claims.sponsorSnapshot, identitySponsor);
+    });
+  });
+
+  it.each(["reissue", "suspend", "resume", "revoke"] as const)(
+    "rejects invalid %s input without changing the record or audit log",
+    async (action) => {
+      await withServer({}, async (baseUrl, { controlPlane }) => {
+        const { record } = await controlPlane.issue(issueRequest);
+        const { mapaeId } = record;
+        if (action === "resume") await controlPlane.suspend(mapaeId, { actorId: "usr_1" });
+        const before = controlPlane.getMapae(mapaeId);
+        const audit = controlPlane.getAuditLog();
+        for (const body of [
+          { actorId: " " },
+          { actorId: {} },
+          {},
+          action === "reissue"
+            ? { actorId: "usr_1", capabilityConfigs: { wallet: [] } }
+            : { actorId: "usr_1", reason: 42 },
+        ]) {
+          const response = await postJson(`${baseUrl}/v1/mapae/${mapaeId}/${action}`, body);
+          assert.equal(response.status, 400);
+        }
+        assert.deepEqual(controlPlane.getMapae(mapaeId), before);
+        assert.deepEqual(controlPlane.getAuditLog(), audit);
+      });
+    },
+  );
+
+  it("requires a JSON object on POST routes", async () => {
+    await withServer({}, async (baseUrl) => {
+      for (const path of ["mapae", "mapae/id/suspend", "verify"]) {
+        for (const body of [null, [], true, "text", 1]) {
+          const response = await postJson(`${baseUrl}/v1/${path}`, body);
+          assert.equal(response.status, 400);
+        }
+      }
+    });
+  });
+
+  it("validates token and option types before verification", async () => {
+    await withServer({}, async (baseUrl, { controlPlane }) => {
+      const { token } = await controlPlane.issue(issueRequest);
+      const verify = vi.spyOn(controlPlane, "verify");
+      const url = `${baseUrl}/v1/verify`;
+      for (const body of [
+        {},
+        { token: " " },
+        { token: [token] },
+        { token, expectedIssuer: "" },
+        { token, expectedIssuer: 42 },
+        { token, checkRevocation: "false" },
+        { token, checkRevocation: null },
+      ]) {
+        assert.equal((await postJson(url, body)).status, 400);
+      }
+      assert.equal(verify.mock.calls.length, 0);
+      const invalid = await postJson(url, { token: "invalid", checkRevocation: false });
+      assert.equal(invalid.status, 200);
+      assert.equal(((await invalid.json()) as { valid: boolean }).valid, false);
+    });
+  });
+
+  it("keeps unexpected issuance errors private", async () => {
+    await withServer({}, async (baseUrl, { controlPlane }) => {
+      vi.spyOn(controlPlane, "issue").mockRejectedValueOnce(new Error("internal detail"));
+      const response = await postJson(`${baseUrl}/v1/mapae`, issueRequest);
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), { error: "Internal server error" });
+    });
+  });
+
+  it("reports an unavailable issuer after a failed durable write without exposing store errors", async () => {
+    const save = vi.fn<() => void>();
+    const controlPlane = new MapaeControlPlane({
+      issuer: "https://mapae.local",
+      store: { load: () => undefined, save },
+    });
+    await withServer({ controlPlane }, async (baseUrl) => {
+      assert.equal((await fetch(baseUrl + "/health")).status, 200);
+      save.mockImplementationOnce(() => {
+        throw new Error("private storage detail");
+      });
+      assert.equal((await postJson(baseUrl + "/v1/mapae", issueRequest)).status, 500);
+      const response = await fetch(baseUrl + "/health");
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { status: "unavailable" });
+    });
+  });
+
   it("handles health, JWKS, issue, get, verify, reissue, suspend, resume, revoke, and audit", async () => {
     const { server } = createMapaeHttpServer({ issuer: "https://mapae.local" });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));

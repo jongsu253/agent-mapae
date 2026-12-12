@@ -1,4 +1,9 @@
-import type { CapabilityKind, ProviderRegistry } from "@agent-mapae/core";
+import {
+  MapaeControlPlane,
+  ProviderRegistry,
+  openEncryptedStore,
+  type CapabilityKind,
+} from "@agent-mapae/core";
 import {
   AgentKeychain,
   createGitHubAppConnector,
@@ -18,8 +23,79 @@ import { createKoreaAiTelPhoneProvider } from "@agent-mapae/provider-phone";
 import { createDnsTxtVerificationProvider } from "@agent-mapae/provider-verification";
 import { createStripeIssuingWalletProvider } from "@agent-mapae/provider-wallet";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
+import { createMapaeHttpServer, parseOrganizationApiKeys } from "./server.js";
 
 export type EnvRecord = Readonly<Record<string, string | undefined>>;
+
+/** Bootstrap the server and keep the keychain and issuer on the same store. */
+export function createServerFromEnv(env: EnvRecord) {
+  const host = env.HOST ?? "127.0.0.1";
+  const issuer = env.MAPAE_ISSUER ?? "https://mapae.example.org";
+  const apiKey = env.MAPAE_API_KEY || undefined;
+  const organizationApiKeys = parseOrganizationApiKeys(env.MAPAE_ORG_API_KEYS);
+  const authenticated = Boolean(apiKey || organizationApiKeys);
+  const path = env.MAPAE_STORE_PATH;
+  const key = env.MAPAE_STORE_KEY;
+  const maxWalletBudgetUsd = env.MAPAE_MAX_WALLET_BUDGET_USD
+    ? Number(env.MAPAE_MAX_WALLET_BUDGET_USD)
+    : 1000;
+  if (path !== undefined || key !== undefined) {
+    if (!path?.trim() || !key) {
+      throw new Error("Configure both MAPAE_STORE_PATH and MAPAE_STORE_KEY");
+    }
+    if (!authenticated) {
+      throw new Error("Persistent storage requires MAPAE_API_KEY or MAPAE_ORG_API_KEYS");
+    }
+    if (key === apiKey || Object.values(organizationApiKeys ?? {}).includes(key)) {
+      throw new Error("MAPAE_STORE_KEY must be distinct from management keys");
+    }
+  }
+  const store = path && key ? openEncryptedStore(path, key) : undefined;
+  try {
+    const providers = new ProviderRegistry();
+    const controlPlane = new MapaeControlPlane({
+      issuer,
+      providers,
+      store,
+      providerTimeoutMs:
+        env.MAPAE_PROVIDER_TIMEOUT_MS === undefined
+          ? undefined
+          : Number(env.MAPAE_PROVIDER_TIMEOUT_MS),
+      signingAlgorithm: env.MAPAE_SIGNING_ALGORITHM === "ML-DSA-65" ? "ML-DSA-65" : "EdDSA",
+    });
+    const keychain = new AgentKeychain(controlPlane, store?.vault);
+    const { activeProviders, hasRealProvider } = loadProvidersFromEnv(env, {
+      registry: providers,
+      keychain,
+    });
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+    if (
+      (hasRealProvider || !isLoopback) &&
+      !authenticated &&
+      env.MAPAE_ALLOW_UNAUTHENTICATED !== "true"
+    ) {
+      throw new Error(
+        "Real providers or non-loopback hosts require MAPAE_API_KEY or MAPAE_ORG_API_KEYS. Use --allow-unauthenticated only for local testing.",
+      );
+    }
+    const { signingAlgorithm } = controlPlane;
+    const { server } = createMapaeHttpServer({
+      issuer,
+      signingAlgorithm,
+      providers,
+      controlPlane,
+      apiKey,
+      organizationApiKeys,
+      maxWalletBudgetUsd,
+      agentCards: env.MAPAE_A2A_CARDS === "true" ? {} : undefined,
+    });
+    if (store) server.once("close", () => store.close());
+    return { server, host, signingAlgorithm, authenticated, activeProviders };
+  } catch (error) {
+    store?.close();
+    throw error;
+  }
+}
 
 export interface LoadProvidersOptions {
   readonly registry?: ProviderRegistry;

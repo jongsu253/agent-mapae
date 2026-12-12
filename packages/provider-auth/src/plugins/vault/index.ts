@@ -1,3 +1,4 @@
+import { requestRevocation, requireRevocationToken } from "../../revocation.js";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
 export function createHashiCorpVaultConnector(options: {
@@ -11,6 +12,7 @@ export function createHashiCorpVaultConnector(options: {
 
   return {
     service: "vault",
+    revocation: "token",
     async connect() {
       const res = await fetchFn(`${baseUrl}/v1/auth/approle/login`, {
         method: "POST",
@@ -43,14 +45,16 @@ export function createHashiCorpVaultConnector(options: {
       return res.ok ? "active" : "failed";
     },
     async revoke(_binding, storedSecret) {
-      if (!storedSecret) return;
-      const res = await fetchFn(`${baseUrl}/v1/auth/token/revoke-self`, {
-        method: "POST",
-        headers: { "X-Vault-Token": storedSecret },
-      });
-      if (!res.ok && res.status !== 403) {
-        throw new Error(`Vault token revoke-self failed: ${await readHttpError(res)}`);
-      }
+      requireRevocationToken(storedSecret);
+      await requestRevocation(
+        fetchFn,
+        `${baseUrl}/v1/auth/token/revoke-self`,
+        {
+          method: "POST",
+          headers: { "X-Vault-Token": storedSecret },
+        },
+        [403],
+      );
     },
   };
 }

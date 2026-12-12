@@ -231,24 +231,21 @@ export async function verifyMapaeToken(
 
   const [encodedHeader, encodedPayload, encodedSig] = parts;
 
-  let header: { alg?: unknown; kid?: unknown; typ?: unknown };
+  let header: { alg?: unknown; kid?: unknown; typ?: unknown } | null;
   let claims: MapaeTokenClaims;
   try {
-    header = JSON.parse(decodeBase64Url(encodedHeader).toString("utf8")) as {
-      alg?: unknown;
-      kid?: unknown;
-      typ?: unknown;
-    };
+    header = JSON.parse(decodeBase64Url(encodedHeader).toString("utf8")) as typeof header;
     claims = JSON.parse(decodeBase64Url(encodedPayload).toString("utf8")) as MapaeTokenClaims;
   } catch {
     return { valid: false, reason: "malformed", detail: "Invalid base64url JSON encoding" };
   }
 
-  if (header.typ !== "mapae+jwt") {
+  if (header?.typ !== "mapae+jwt") {
     return {
       valid: false,
       reason: "malformed",
-      detail: `Invalid typ: ${String(header.typ ?? "")}`,
+      detail:
+        typeof header?.typ === "string" ? `Invalid typ: ${header.typ}` : "Missing or invalid typ",
     };
   }
 
@@ -271,7 +268,11 @@ export async function verifyMapaeToken(
   }
 
   if (!isSupportedAlgorithm(header.alg)) {
-    return { valid: false, reason: "unsupported_alg", detail: String(header.alg ?? "") };
+    return {
+      valid: false,
+      reason: "unsupported_alg",
+      detail: typeof header.alg === "string" ? header.alg : "Missing or invalid alg",
+    };
   }
 
   if (typeof header.kid !== "string" || header.kid.length === 0) {

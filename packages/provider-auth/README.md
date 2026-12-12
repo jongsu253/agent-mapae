@@ -8,6 +8,10 @@ Authentication, **AgentKeychain (2FA TOTP + SecretVault)**, and external service
 - **Lifecycle-gated access**: `AgentKeychain` checks `isMapaeUsable(record)` before issuing TOTP codes or credentials, and purges all stored secrets when a Mapae is revoked.
 - **Independent agent identities**: Prefer app/bot/machine identities over human user impersonation.
 
+## Revocation
+
+Connection replacement removes only the superseded credential. Full revocation attempts to purge all local credentials and TOTP seeds even if a remote operation fails. For connectors using per-agent tokens, `createServiceAuthProvider` retries transient revocation errors before purge. Set `maxRevocationAttempts` from 1 to 3 (default 2). Shared tokens are excluded from automatic retries. If a required token is already gone and the provider has not confirmed revocation, the binding remains failed and requires manual verification.
+
 ## Supported Plugins
 
 | Plugin      | Summary                                                        | Docs                                                   |

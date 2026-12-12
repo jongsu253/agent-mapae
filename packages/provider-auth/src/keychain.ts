@@ -50,6 +50,8 @@ interface StoredTotpConfig {
   readonly algorithm: TotpAlgorithm;
 }
 
+type CredentialBinding = Pick<CapabilityBinding, "providerId" | "externalRef">;
+
 export class AgentKeychain {
   private readonly controlPlane: MapaeControlPlane;
   private readonly vault: SecretVault;
@@ -110,9 +112,30 @@ export class AgentKeychain {
     });
   }
 
+  // During replacement both connections exist. Service-only calls follow the published record.
+  private credentialKey(mapaeId: string, service: string, binding?: CredentialBinding): string {
+    if (!binding) {
+      const current = this.controlPlane.getMapae(mapaeId)?.capabilities.auth;
+      if (current?.metadata?.service !== service) return `cred:${mapaeId}:${service}`;
+      binding = current;
+    }
+    const identity = JSON.stringify([service, binding.providerId, binding.externalRef]);
+    return `binding:${mapaeId}:${Buffer.from(identity).toString("base64url")}`;
+  }
+
   async storeCredential(mapaeId: string, service: string, secret: string): Promise<void> {
     this.assertUsable(mapaeId);
-    await this.vault.set(`cred:${mapaeId}:${service}`, secret);
+    await this.vault.set(this.credentialKey(mapaeId, service), secret);
+  }
+
+  hasLiveBinding(mapaeId: string, binding: CredentialBinding): boolean {
+    const record = this.controlPlane.getMapae(mapaeId);
+    const current = record?.capabilities.auth;
+    return (
+      record?.status !== "revoked" &&
+      current?.providerId === binding.providerId &&
+      current.externalRef === binding.externalRef
+    );
   }
 
   /**
@@ -122,34 +145,65 @@ export class AgentKeychain {
     mapaeId: string,
     service: string,
     secret: string,
+    binding?: CredentialBinding,
   ): Promise<void> {
     const record = this.controlPlane.getMapae(mapaeId);
     if (record && (record.status === "suspended" || record.status === "revoked")) {
       throw new Error(`Mapae ${mapaeId} cannot accept credentials (status=${record.status})`);
     }
-    await this.vault.set(`cred:${mapaeId}:${service}`, secret);
+    await this.vault.set(this.credentialKey(mapaeId, service, binding), secret);
   }
 
-  async getCredential(mapaeId: string, service: string): Promise<string | undefined> {
+  async getCredential(
+    mapaeId: string,
+    service: string,
+    binding?: CredentialBinding,
+  ): Promise<string | undefined> {
     this.assertUsable(mapaeId);
-    return this.vault.get(`cred:${mapaeId}:${service}`);
+    return this.vault.get(this.credentialKey(mapaeId, service, binding));
   }
 
   /**
    * Reads a stored credential during kill-switch revocation even if the Mapae was suspended.
    */
-  async getCredentialForRevocation(mapaeId: string, service: string): Promise<string | undefined> {
-    return this.vault.get(`cred:${mapaeId}:${service}`);
+  async getCredentialForRevocation(
+    mapaeId: string,
+    service: string,
+    binding?: CredentialBinding,
+  ): Promise<string | undefined> {
+    return this.vault.get(this.credentialKey(mapaeId, service, binding));
+  }
+
+  async revokeBindingCredential(
+    mapaeId: string,
+    service: string,
+    binding: CredentialBinding,
+  ): Promise<void> {
+    await this.vault.delete(this.credentialKey(mapaeId, service, binding));
   }
 
   async revokeAllForMapae(mapaeId: string): Promise<number> {
-    const totpKeys = await this.vault.listPrefix(`totp:${mapaeId}:`);
-    const credKeys = await this.vault.listPrefix(`cred:${mapaeId}:`);
-    const all = [...totpKeys, ...credKeys];
-    for (const key of all) {
-      await this.vault.delete(key);
+    const keys: string[] = [];
+    const failures: unknown[] = [];
+    for (const kind of ["totp", "cred", "binding"]) {
+      try {
+        keys.push(...(await this.vault.listPrefix(`${kind}:${mapaeId}:`)));
+      } catch (error) {
+        failures.push(error);
+      }
     }
-    return all.length;
+    for (const key of keys) {
+      try {
+        await this.vault.delete(key);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, failures.map(String).join("; "));
+    }
+    return keys.length;
   }
 }
 
@@ -185,8 +239,8 @@ export function createKeychainAuthProvider(
       };
     },
 
-    async revoke(mapaeId: string, binding: CapabilityBinding): Promise<CapabilityBinding> {
-      const purgedCount = await keychain.revokeAllForMapae(mapaeId);
+    async revoke(mapaeId, binding, scope = "mapae"): Promise<CapabilityBinding> {
+      const purgedCount = scope === "binding" ? 0 : await keychain.revokeAllForMapae(mapaeId);
       return {
         ...binding,
         status: "revoked",
