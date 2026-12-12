@@ -16,6 +16,7 @@ import {
   type ProviderRegistry,
   type ReissueMapaeOptions,
   type SigningAlgorithm,
+  type VerifyOptions,
 } from "@agent-mapae/core";
 import { createMockProviderRegistry } from "@agent-mapae/providers-mock";
 
@@ -45,7 +46,10 @@ export interface MapaeHttpServerOptions {
   readonly signingAlgorithm?: SigningAlgorithm;
   readonly providers?: ProviderRegistry;
   readonly controlPlane?: MapaeControlPlane;
+  /** Full management access, including global audit reads. */
   readonly apiKey?: string;
+  /** One distinct management key per sponsor organization. */
+  readonly organizationApiKeys?: Readonly<Record<string, string>>;
   readonly maxBodyBytes?: number;
   readonly maxWalletBudgetUsd?: number;
   readonly agentCards?: MapaeAgentCardServerOptions;
@@ -58,6 +62,10 @@ class HttpError extends Error {
     super(message);
     this.statusCode = statusCode;
   }
+}
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function readJsonBody<T>(req: IncomingMessage, maxBodyBytes: number): Promise<T> {
@@ -77,11 +85,16 @@ async function readJsonBody<T>(req: IncomingMessage, maxBodyBytes: number): Prom
   if (!raw) {
     return {} as T;
   }
+  let body: unknown;
   try {
-    return JSON.parse(raw) as T;
+    body = JSON.parse(raw);
   } catch {
     throw new HttpError(400, "Invalid JSON request body");
   }
+  if (!isJsonObject(body)) {
+    throw new HttpError(400, "Request body must be a JSON object");
+  }
+  return body as T;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
@@ -143,15 +156,85 @@ function decodePathSegment(segment: string): string {
   }
 }
 
-function isAuthorized(req: IncomingMessage, expectedApiKey: string): boolean {
-  const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
-    return false;
+function isNonBlank(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+// Clients can trim header whitespace, turning a padded key into another principal's key.
+function isApiKey(value: unknown): value is string {
+  return isNonBlank(value) && value === value.trim();
+}
+
+function validateOrganizationApiKeys(
+  value: unknown,
+  adminKey?: string,
+): asserts value is Readonly<Record<string, string>> {
+  if (!isJsonObject(value) || Object.keys(value).length === 0) {
+    throw new Error("MAPAE_ORG_API_KEYS must be a non-empty JSON object");
   }
-  const provided = header.slice("Bearer ".length);
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expectedApiKey, "utf8");
-  return a.length === b.length && timingSafeEqual(a, b);
+  const seen = new Set(adminKey === undefined ? [] : [adminKey]);
+  for (const [organizationId, key] of Object.entries(value)) {
+    if (!isNonBlank(organizationId) || !isApiKey(key)) {
+      throw new Error(
+        "MAPAE_ORG_API_KEYS requires non-empty organization IDs and keys without surrounding whitespace",
+      );
+    }
+    if (seen.has(key)) {
+      throw new Error("MAPAE_ORG_API_KEYS and MAPAE_API_KEY must use distinct keys");
+    }
+    seen.add(key);
+  }
+}
+
+export function parseOrganizationApiKeys(
+  value: string | undefined,
+): Readonly<Record<string, string>> | undefined {
+  if (value === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    throw new Error("MAPAE_ORG_API_KEYS must be valid JSON");
+  }
+  validateOrganizationApiKeys(parsed);
+  return parsed;
+}
+
+function keyDigest(key: string): Buffer {
+  return createHash("sha256").update(key).digest();
+}
+
+function createManagementAuth({ apiKey, organizationApiKeys }: MapaeHttpServerOptions) {
+  if (apiKey !== undefined && !isApiKey(apiKey)) {
+    throw new Error("MAPAE_API_KEY must be a non-empty string without surrounding whitespace");
+  }
+  if (organizationApiKeys !== undefined) validateOrganizationApiKeys(organizationApiKeys, apiKey);
+  const keys: { organizationId?: string; digest: Buffer }[] = [];
+  if (apiKey !== undefined) keys.push({ digest: keyDigest(apiKey) });
+  for (const [organizationId, key] of Object.entries(organizationApiKeys ?? {})) {
+    keys.push({ organizationId, digest: keyDigest(key) });
+  }
+
+  // Only local mode and the global administrator have unrestricted access.
+  return (req: IncomingMessage): string | undefined => {
+    if (keys.length === 0) return undefined;
+    const header = req.headers.authorization;
+    if (!header?.startsWith("Bearer ")) throw new HttpError(401, "Unauthorized");
+    const provided = keyDigest(header.slice("Bearer ".length));
+    // Compare fixed-size digests and scan every key regardless of the match position.
+    let match;
+    for (const key of keys) {
+      if (timingSafeEqual(provided, key.digest)) match = key;
+    }
+    if (!match) throw new HttpError(401, "Unauthorized");
+    return match.organizationId;
+  };
+}
+
+function validateString(value: unknown, fieldName: string): asserts value is string {
+  if (!isNonBlank(value)) {
+    throw new HttpError(400, `${fieldName} must be a non-empty string`);
+  }
 }
 
 function validateTtlSeconds(ttlSeconds: unknown): void {
@@ -176,11 +259,15 @@ function validateCapabilityList(capabilities: unknown, fieldName: string): void 
   }
 }
 
-function validateWalletBudget(
+function validateCapabilityConfigs(
   capabilityConfigs: IssueMapaeRequest["capabilityConfigs"],
   maxWalletBudgetUsd: number,
 ): void {
-  const budget = capabilityConfigs?.wallet?.budgetUsd;
+  if (capabilityConfigs === undefined) return;
+  if (!isJsonObject(capabilityConfigs) || !Object.values(capabilityConfigs).every(isJsonObject)) {
+    throw new HttpError(400, "capabilityConfigs must map capability kinds to objects");
+  }
+  const budget = capabilityConfigs.wallet?.budgetUsd;
   if (budget === undefined) return;
   if (
     typeof budget !== "number" ||
@@ -192,11 +279,21 @@ function validateWalletBudget(
   }
 }
 
-function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetUsd: number): void {
-  if (!body.name || !body.sponsor || !body.actorId) {
-    throw new HttpError(400, "Missing required fields: name, sponsor, actorId");
+function validateIssueRequest(
+  body: Partial<IssueMapaeRequest>,
+  maxWalletBudgetUsd: number,
+): asserts body is IssueMapaeRequest {
+  validateString(body.name, "name");
+  validateString(body.actorId, "actorId");
+  if (body.agentId !== undefined) validateString(body.agentId, "agentId");
+  if (!isJsonObject(body.sponsor)) {
+    throw new HttpError(400, "sponsor must be an object");
   }
+  validateString(body.sponsor.organizationId, "sponsor.organizationId");
+  validateString(body.sponsor.sponsorId, "sponsor.sponsorId");
+  if (body.sponsor.domain !== undefined) validateString(body.sponsor.domain, "sponsor.domain");
   if (body.publicKey !== undefined) {
+    validateString(body.publicKey, "publicKey");
     try {
       agentPublicKeyToJwk(body.publicKey);
     } catch {
@@ -205,25 +302,24 @@ function validateIssueRequest(body: Partial<IssueMapaeRequest>, maxWalletBudgetU
   }
   validateTtlSeconds(body.ttlSeconds);
   validateCapabilityList(body.capabilities, "capabilities");
-  validateWalletBudget(body.capabilityConfigs, maxWalletBudgetUsd);
+  validateCapabilityConfigs(body.capabilityConfigs, maxWalletBudgetUsd);
 }
 
 function validateReissueRequest(
   body: Partial<ReissueMapaeOptions>,
   maxWalletBudgetUsd: number,
-): void {
-  if (!body.actorId) {
-    throw new HttpError(400, "Missing required field: actorId");
-  }
+): asserts body is ReissueMapaeOptions {
+  validateString(body.actorId, "actorId");
   validateTtlSeconds(body.ttlSeconds);
   validateCapabilityList(body.replaceCapabilities, "replaceCapabilities");
-  validateWalletBudget(body.capabilityConfigs, maxWalletBudgetUsd);
+  validateCapabilityConfigs(body.capabilityConfigs, maxWalletBudgetUsd);
 }
 
 export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
   readonly server: Server;
   readonly controlPlane: MapaeControlPlane;
 } {
+  const authenticate = createManagementAuth(options);
   const issuer = options.issuer ?? "https://mapae.example.org";
   const signingAlgorithm = options.signingAlgorithm ?? "EdDSA";
   const maxBodyBytes = options.maxBodyBytes ?? 65_536;
@@ -275,7 +371,16 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       const pathname = parsedUrl.pathname;
 
       if (method === "GET" && pathname === "/health") {
-        sendJson(res, 200, { status: "ok", issuer, signingAlgorithm, providers: activeProviders });
+        if (!controlPlane.available) {
+          sendJson(res, 503, { status: "unavailable" });
+          return;
+        }
+        sendJson(res, 200, {
+          status: "ok",
+          issuer,
+          signingAlgorithm: controlPlane.signingAlgorithm,
+          providers: activeProviders,
+        });
         return;
       }
 
@@ -302,13 +407,13 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
       }
 
       if (method === "POST" && pathname === "/v1/verify") {
-        const body = await readJsonBody<{
-          token?: string;
-          expectedIssuer?: string;
-          checkRevocation?: boolean;
-        }>(req, maxBodyBytes);
-        if (!body.token) {
-          throw new HttpError(400, "Missing required field: token");
+        const body = await readJsonBody<VerifyOptions & { token?: string }>(req, maxBodyBytes);
+        validateString(body.token, "token");
+        if (body.expectedIssuer !== undefined) {
+          validateString(body.expectedIssuer, "expectedIssuer");
+        }
+        if (body.checkRevocation !== undefined && typeof body.checkRevocation !== "boolean") {
+          throw new HttpError(400, "checkRevocation must be a boolean");
         }
         const result = await controlPlane.verify(body.token, {
           expectedIssuer: body.expectedIssuer,
@@ -318,75 +423,79 @@ export function createMapaeHttpServer(options: MapaeHttpServerOptions = {}): {
         return;
       }
 
-      // Management and audit routes require Bearer auth when apiKey is configured
-      if (options.apiKey && !isAuthorized(req, options.apiKey)) {
-        throw new HttpError(401, "Unauthorized");
-      }
+      const organizationId = authenticate(req);
+      const requireAccessibleMapae = (mapaeId: string): MapaeRecord => {
+        const record = controlPlane.getMapae(mapaeId);
+        if (
+          organizationId !== undefined &&
+          record?.identity.sponsor.organizationId !== organizationId
+        ) {
+          throw new HttpError(404, "Mapae not found");
+        }
+        if (!record) throw new HttpError(404, `Mapae not found: ${mapaeId}`);
+        return record;
+      };
 
       if (method === "POST" && pathname === "/v1/mapae") {
         const body = await readJsonBody<Partial<IssueMapaeRequest>>(req, maxBodyBytes);
         validateIssueRequest(body, maxWalletBudgetUsd);
-        const result = await controlPlane.issue(body as IssueMapaeRequest);
+        if (organizationId !== undefined && body.sponsor.organizationId !== organizationId) {
+          throw new HttpError(403, "Forbidden");
+        }
+        const result = await controlPlane.issue(body);
         sendJson(res, 201, result);
         return;
       }
 
       if (method === "GET" && pathname === "/v1/audit") {
         const mapaeId = parsedUrl.searchParams.get("mapaeId") ?? undefined;
+        if (organizationId !== undefined) {
+          if (!mapaeId) throw new HttpError(403, "Organization audit requires mapaeId");
+          requireAccessibleMapae(mapaeId);
+        }
         sendJson(res, 200, { events: controlPlane.getAuditLog(mapaeId) });
         return;
       }
 
       const idMatch = pathname.match(
-        /^\/v1\/mapae\/([^/]+)(?:\/(reissue|suspend|resume|revoke))?$/,
+        /^\/v1\/mapae\/([^/]+)(?:\/(reissue|suspend|resume|revoke|retry-revocation))?$/,
       );
       if (idMatch) {
         const mapaeId = decodePathSegment(idMatch[1]);
         const action = idMatch[2];
 
         if (method === "GET" && !action) {
-          const record = controlPlane.getMapae(mapaeId);
-          if (!record) {
-            throw new HttpError(404, `Mapae not found: ${mapaeId}`);
-          }
-          sendJson(res, 200, record);
+          sendJson(res, 200, requireAccessibleMapae(mapaeId));
           return;
         }
+
+        if (organizationId !== undefined) requireAccessibleMapae(mapaeId);
 
         if (method === "POST" && action === "reissue") {
           const body = await readJsonBody<Partial<ReissueMapaeOptions>>(req, maxBodyBytes);
           validateReissueRequest(body, maxWalletBudgetUsd);
-          const result = await controlPlane.reissue(mapaeId, body as ReissueMapaeOptions);
+          const result = await controlPlane.reissue(mapaeId, body);
           sendJson(res, 200, result);
           return;
         }
 
-        if (method === "POST" && action === "suspend") {
+        if (
+          method === "POST" &&
+          (action === "suspend" ||
+            action === "resume" ||
+            action === "revoke" ||
+            action === "retry-revocation")
+        ) {
           const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
-          if (!body.actorId) {
-            throw new HttpError(400, "Missing required field: actorId");
+          validateString(body.actorId, "actorId");
+          if (body.reason !== undefined && typeof body.reason !== "string") {
+            throw new HttpError(400, "reason must be a string");
           }
-          const result = await controlPlane.suspend(mapaeId, body as LifecycleActionOptions);
-          sendJson(res, 200, result);
-          return;
-        }
-
-        if (method === "POST" && action === "resume") {
-          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
-          if (!body.actorId) {
-            throw new HttpError(400, "Missing required field: actorId");
-          }
-          const result = controlPlane.resume(mapaeId, body as LifecycleActionOptions);
-          sendJson(res, 200, result);
-          return;
-        }
-
-        if (method === "POST" && action === "revoke") {
-          const body = await readJsonBody<Partial<LifecycleActionOptions>>(req, maxBodyBytes);
-          if (!body.actorId) {
-            throw new HttpError(400, "Missing required field: actorId");
-          }
-          const result = await controlPlane.revoke(mapaeId, body as LifecycleActionOptions);
+          const operation = action === "retry-revocation" ? "retryFailedRevocations" : action;
+          const result = await controlPlane[operation](mapaeId, {
+            actorId: body.actorId,
+            reason: body.reason,
+          });
           sendJson(res, 200, result);
           return;
         }

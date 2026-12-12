@@ -74,6 +74,21 @@ describe("Ed25519 signing and offline JWKS verification", () => {
     assert.deepEqual(badSigRes, { valid: false, reason: "invalid_signature" });
   });
 
+  it.each([
+    { header: null, reason: "malformed" },
+    { header: { typ: { toString: null } }, reason: "malformed" },
+    { header: { typ: "mapae+jwt", alg: { toString: null } }, reason: "unsupported_alg" },
+  ])("rejects invalid JSON header $header without throwing", async ({ header, reason }) => {
+    const encodedHeader = Buffer.from(JSON.stringify(header)).toString("base64url");
+    const payload = Buffer.from(JSON.stringify(makeClaims(0))).toString("base64url");
+    const result = await verifyMapaeToken(`${encodedHeader}.${payload}.sig`, {
+      jwks: { keys: [] },
+    });
+
+    assert.equal(result.valid, false);
+    assert.equal(result.reason, reason);
+  });
+
   it("rejects unknown kid, expired token, issuer mismatch, and revoked token", async () => {
     const key1 = generateSigningKeyPair("kid_1");
     const key2 = generateSigningKeyPair("kid_2");

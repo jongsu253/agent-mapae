@@ -1,3 +1,4 @@
+import { requestRevocation, requireRevocationToken, RevocationError } from "../../revocation.js";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
 export function createSlackBotConnector(options: {
@@ -11,6 +12,7 @@ export function createSlackBotConnector(options: {
 
   return {
     service: "slack",
+    revocation: options.revokeSharedToken ? "shared-token" : undefined,
     async connect() {
       const res = await fetchFn(`${baseUrl}/auth.test`, {
         method: "POST",
@@ -53,13 +55,17 @@ export function createSlackBotConnector(options: {
     async revoke(_binding, storedSecret) {
       // Slack bot tokens are shared workspace credentials; avoid revoking the entire workspace bot
       // unless explicitly opted in via revokeSharedToken: true.
-      if (!options.revokeSharedToken || !storedSecret) return;
-      const res = await fetchFn(`${baseUrl}/auth.revoke`, {
+      if (!options.revokeSharedToken) return;
+      requireRevocationToken(storedSecret);
+      const res = await requestRevocation(fetchFn, `${baseUrl}/auth.revoke`, {
         method: "POST",
         headers: { Authorization: `Bearer ${storedSecret}` },
       });
-      if (!res.ok) {
-        throw new Error(`Slack auth.revoke failed: ${await readHttpError(res)}`);
+      const result = (await res.json().catch(() => undefined)) as
+        | { ok?: boolean; revoked?: boolean }
+        | undefined;
+      if (!result?.ok || result.revoked === false) {
+        throw new RevocationError("Slack auth.revoke did not confirm revocation");
       }
     },
   };

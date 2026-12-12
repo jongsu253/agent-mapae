@@ -13,6 +13,12 @@ Core Control Plane protocol for **agent-mapae** ([root README](../../README.md))
 - **Control Plane**: `MapaeControlPlane` orchestrating issuance, provider-swap reissue, key rotation, suspend/resume, revoke, and audit logging.
 - **A2A Agent Card**: `buildMapaeAgentCard` / `buildMapaeAgentCardExtension` publish Mapae identity in an [A2A v1.0](https://a2a-protocol.org/latest/specification/) Agent Card, and `verifyMapaeAgentCard` takes a peer's card plus its presented token to a verified result.
 
+## Recovery and timeouts
+
+Pass a synchronous `ControlPlaneStore` as `store` to `MapaeControlPlane` to restore signing keys, records and audit history. `openEncryptedStore(path, keyBase64)` provides a single-server SQLite implementation. Pass its `vault` to `AgentKeychain` and close the store on shutdown. See [server configuration](../cli/README.md#storage-and-recovery).
+
+`providerTimeoutMs` defaults to 10000. Each provider receives its own deadline. The Control Plane records revocation before contacting providers. `retryFailedRevocations(mapaeId, { actorId })` targets unfinished bindings on a revoked Mapae. Providers that own shared resources should honor the optional third argument to `revoke`. The `"binding"` scope releases only the replaced or abandoned connection. Omitting the scope requests full Mapae cleanup.
+
 ## Mapae request proof (v1)
 
 A Mapae token alone is a bearer credential: whoever receives it could present it elsewhere until it expires. When the issuer bound an agent key into the token (`cnf`), every request must also carry a proof signed by that key for that one request. A service that received the token and proof cannot reuse either: the proof names its URL, method and token, is accepted once, and only within a short window.

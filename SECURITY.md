@@ -24,9 +24,9 @@ All tokens are verified offline against the Control Plane's JWKS document (`/.we
 
 ## HTTP Control Plane Deployment
 
-- `agent-mapae serve` binds to `127.0.0.1` by default and keeps signing keys, Mapae records, and audit logs in process memory.
-- Whenever any real (non-mock) provider is enabled or the server binds to a non-loopback host (such as `0.0.0.0`), `MAPAE_API_KEY` (`Authorization: Bearer <token>`) is required for all management and audit routes (only bypassable via explicit `--allow-unauthenticated` or `MAPAE_ALLOW_UNAUTHENTICATED=true` for local testing).
-- Do not expose the built-in server directly to a public network without persistent storage, TLS termination, and an explicit `MAPAE_API_KEY`.
+- `agent-mapae serve` binds to `127.0.0.1` and uses memory by default. The [encrypted local store](packages/cli/README.md#storage-and-recovery) requires a management key. Protect the store key separately from the database and backups. Restoring an older snapshot can undo revocations.
+- `MAPAE_API_KEY` grants global administration. Each `MAPAE_ORG_API_KEYS` entry grants management access to one sponsor organization. Provider accounts and server configuration are shared across organizations.
+- Real providers and non-loopback listeners require management authentication. The explicit `--allow-unauthenticated` or `MAPAE_ALLOW_UNAUTHENTICATED=true` override is for isolated in-memory tests. Use persistent storage, TLS termination and management authentication for network deployments.
 
 ## Reporting a Vulnerability
 

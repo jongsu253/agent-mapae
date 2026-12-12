@@ -1,3 +1,4 @@
+import { requestRevocation, requireRevocationToken } from "../../revocation.js";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
 export function createLinearAppConnector(options: {
@@ -12,6 +13,7 @@ export function createLinearAppConnector(options: {
 
   return {
     service: "linear",
+    revocation: "token",
     async connect() {
       const form = new URLSearchParams({
         grant_type: "client_credentials",
@@ -42,16 +44,18 @@ export function createLinearAppConnector(options: {
       return storedSecret ? binding.status : "revoked";
     },
     async revoke(_binding, storedSecret) {
-      if (!storedSecret) return;
+      requireRevocationToken(storedSecret);
       const form = new URLSearchParams({ token: storedSecret });
-      const res = await fetchFn(`${baseUrl}/oauth/revoke`, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: form.toString(),
-      });
-      if (!res.ok && res.status !== 400 && res.status !== 401) {
-        throw new Error(`Linear OAuth revoke failed: ${await readHttpError(res)}`);
-      }
+      await requestRevocation(
+        fetchFn,
+        `${baseUrl}/oauth/revoke`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: form.toString(),
+        },
+        [400, 401],
+      );
     },
   };
 }

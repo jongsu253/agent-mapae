@@ -132,7 +132,241 @@ const mockServiceFetch: FetchLike = async (input) => {
   return new Response(JSON.stringify({ ok: true }), { status: 200 });
 };
 
+function setupServiceAuth() {
+  const vault = new InMemorySecretVault();
+  const registry = new ProviderRegistry();
+  const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers: registry });
+  const keychain = new AgentKeychain(cp, vault);
+  const revoked: [string | undefined, string | undefined][] = [];
+  function provider(service: string, fails = false) {
+    let count = 0;
+    return createServiceAuthProvider(
+      {
+        service,
+        async connect() {
+          count++;
+          return { externalRef: `${service}:${count}`, secret: `${service}-token-${count}` };
+        },
+        verify: async () => "active",
+        async revoke(binding, secret) {
+          revoked.push([binding.externalRef, secret]);
+          if (fails) throw new Error("remote revoke failed");
+        },
+      },
+      keychain,
+    );
+  }
+  return { vault, registry, cp, keychain, revoked, provider };
+}
+
 describe("Developer service auth connectors", () => {
+  const request = {
+    name: "Zero",
+    sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+    actorId: "usr_1",
+    capabilities: ["auth"] as const,
+  };
+  const seed = "JBSWY3DPEHPK3PXP";
+
+  it("revokes a new connection that finishes after the Mapae was revoked", async () => {
+    const { registry, cp, provider, keychain, vault, revoked } = setupServiceAuth();
+    registry.register(provider("old"));
+    const {
+      record: { mapaeId },
+    } = await cp.issue(request);
+    await keychain.storeTotpSeed(mapaeId, "old", seed);
+    registry.replace(
+      createServiceAuthProvider(
+        {
+          service: "new",
+          async connect() {
+            await cp.revoke(mapaeId, { actorId: request.actorId });
+            return { externalRef: "new:1", secret: "new-token-1" };
+          },
+          verify: async () => "active",
+          async revoke(binding, secret) {
+            revoked.push([binding.externalRef, secret]);
+          },
+        },
+        keychain,
+      ),
+    );
+
+    await assert.rejects(
+      cp.reissue(mapaeId, {
+        actorId: request.actorId,
+        replaceCapabilities: ["auth"],
+      }),
+      /revoked/,
+    );
+    assert.deepEqual(revoked, [
+      ["old:1", "old-token-1"],
+      ["new:1", "new-token-1"],
+    ]);
+    assert.equal(cp.getMapae(mapaeId)?.status, "revoked");
+    assert.deepEqual(vault.listPrefix(""), []);
+  });
+
+  it("reports failed storage and rollback without leaving the partially written credential", async () => {
+    const { registry, cp, provider, vault, revoked } = setupServiceAuth();
+    registry.register(provider("test", true));
+    const store = vault.set.bind(vault);
+    vault.set = (key, value) => {
+      store(key, value);
+      throw new Error("vault write failed");
+    };
+    const { partialFailures } = await cp.issue(request);
+    assert.match(partialFailures[0].error, /vault write failed/);
+    assert.match(partialFailures[0].error, /remote revoke failed/);
+    assert.deepEqual(revoked, [["test:1", "test-token-1"]]);
+    assert.deepEqual(vault.listPrefix(""), []);
+  });
+
+  it("does not roll back a live resource when storing its replacement credential fails", async () => {
+    const { registry, cp, provider, keychain, vault, revoked } = setupServiceAuth();
+    registry.register(provider("test"));
+    const {
+      record: { mapaeId },
+    } = await cp.issue(request);
+    registry.replace(provider("test"));
+    vault.set = () => {
+      throw new Error("vault write failed");
+    };
+    await cp.reissue(mapaeId, { actorId: request.actorId, replaceCapabilities: ["auth"] });
+    assert.deepEqual(revoked, []);
+    assert.equal(await keychain.getCredential(mapaeId, "test"), "test-token-1");
+  });
+
+  it.each(["keychain", "other", "same"])(
+    "preserves unrelated secrets when replacing %s auth",
+    async (previous) => {
+      const { vault, registry, cp, keychain, revoked, provider } = setupServiceAuth();
+      registry.register(
+        previous === "keychain" ? createKeychainAuthProvider(keychain) : provider(previous),
+      );
+      const issued = await cp.issue(request);
+      const { mapaeId } = issued.record;
+      await keychain.storeCredential(mapaeId, "manual", "private-value");
+      await keychain.storeTotpSeed(mapaeId, previous, seed);
+      if (previous !== "same") registry.replace(provider("same"));
+      const { record, token } = await cp.reissue(mapaeId, {
+        actorId: request.actorId,
+        replaceCapabilities: ["auth"],
+      });
+
+      const currentSecret = previous === "same" ? "same-token-2" : "same-token-1";
+      if (previous !== "keychain") {
+        assert.deepEqual(revoked, [[`${previous}:1`, `${previous}-token-1`]]);
+      }
+      assert.equal(await keychain.getCredential(mapaeId, "same"), currentSecret);
+      assert.equal(await keychain.getCredential(mapaeId, "manual"), "private-value");
+      assert.ok(await keychain.issueTotpCode(mapaeId, previous));
+      assert.equal(vault.listPrefix("").length, 3);
+      for (const result of [issued, { record, token }]) {
+        const payload = Buffer.from(result.token.split(".")[1], "base64url").toString();
+        assert.doesNotMatch(
+          JSON.stringify(result.record) + payload,
+          /-token-|private-value|JBSWY3DPEHPK3PXP/,
+        );
+      }
+      await cp.revoke(mapaeId, { actorId: request.actorId });
+      assert.deepEqual(revoked.at(-1), [record.capabilities.auth?.externalRef, currentSecret]);
+      assert.deepEqual(vault.listPrefix(""), []);
+    },
+  );
+
+  it("discards only the new binding when suspension cancels reissue", async () => {
+    const { registry, cp, keychain, revoked, provider, vault } = setupServiceAuth();
+    const auth = provider("test");
+    registry.register(auth);
+    const {
+      record: { mapaeId },
+    } = await cp.issue(request);
+    const store = vault.set.bind(vault);
+    vault.set = async (key, value) => {
+      store(key, value);
+      await cp.suspend(mapaeId, { actorId: request.actorId });
+    };
+    await assert.rejects(
+      cp.reissue(mapaeId, {
+        actorId: request.actorId,
+        replaceCapabilities: ["auth"],
+      }),
+      /suspended/,
+    );
+    assert.deepEqual(revoked, [["test:2", "test-token-2"]]);
+    await cp.resume(mapaeId, { actorId: request.actorId });
+    assert.equal(await keychain.getCredential(mapaeId, "test"), "test-token-1");
+    assert.equal(vault.listPrefix("").length, 1);
+  });
+
+  it("purges the keychain even if reading the credential fails", async () => {
+    const { registry, cp, keychain, provider, vault } = setupServiceAuth();
+    registry.register(provider("test"));
+    const {
+      record: { mapaeId },
+    } = await cp.issue(request);
+    await keychain.storeTotpSeed(mapaeId, "test", seed);
+    vault.get = () => {
+      throw new Error("vault read failed");
+    };
+    const { fanOut } = await cp.revoke(mapaeId, { actorId: request.actorId });
+    assert.equal(fanOut[0].error, "vault read failed");
+    assert.deepEqual(vault.listPrefix(""), []);
+  });
+
+  it("reports both remote and local cleanup failures in the audit log", async () => {
+    const { registry, cp, provider, vault, keychain } = setupServiceAuth();
+    registry.register(provider("test", true));
+    const {
+      record: { mapaeId },
+    } = await cp.issue(request);
+    await keychain.storeTotpSeed(mapaeId, "test", seed);
+    const remove = vault.delete.bind(vault);
+    vault.delete = (key) => {
+      if (key.startsWith("totp:")) throw new Error("vault delete failed");
+      remove(key);
+    };
+    const { fanOut } = await cp.revoke(mapaeId, { actorId: request.actorId });
+    const failure = cp.getAuditLog(mapaeId).find((event) => event.action === "capability.failed");
+    assert.equal(failure?.detail?.error, fanOut[0].error);
+    assert.match(fanOut[0].error!, /remote revoke failed/);
+    assert.match(fanOut[0].error!, /vault delete failed/);
+    assert.deepEqual(vault.listPrefix(""), [`totp:${mapaeId}:test`]);
+  });
+
+  it.each([
+    { status: "active", fails: true },
+    { status: "suspended", fails: true },
+    { status: "suspended", fails: false },
+  ])(
+    "purges the keychain on revoke from $status (connector fails: $fails)",
+    async ({ status, fails }) => {
+      const { registry, cp, keychain, provider, vault, revoked } = setupServiceAuth();
+      registry.register(provider("test", fails));
+
+      const {
+        record: { mapaeId },
+      } = await cp.issue(request);
+      await keychain.storeTotpSeed(mapaeId, "test", seed);
+      if (status === "suspended") await cp.suspend(mapaeId, { actorId: "usr_1" });
+
+      const { record, fanOut } = await cp.revoke(mapaeId, { actorId: "usr_1" });
+      assert.deepEqual(revoked, [["test:1", "test-token-1"]]);
+      assert.equal(record.status, "revoked");
+      assert.equal(record.capabilities.auth?.status, fails ? "failed" : "revoked");
+      assert.equal(fanOut[0].ok, !fails);
+      if (fails) {
+        assert.equal(fanOut[0].error, "remote revoke failed");
+        const failure = cp
+          .getAuditLog(mapaeId)
+          .find((event) => event.action === "capability.failed");
+        assert.equal(failure?.detail?.error, "remote revoke failed");
+      }
+      assert.deepEqual(vault.listPrefix(""), []);
+    },
+  );
+
   it("connects GitHub, Slack, Linear, Notion, Google SA, and Vault without leaking tokens into metadata", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const privateKeyPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -191,7 +425,7 @@ describe("Developer service auth connectors", () => {
 
       const revoked = await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
       assert.equal(revoked.record.capabilities.auth?.status, "revoked");
-      assert.equal(vault.get(`cred:${issued.record.mapaeId}:${connector.service}`), undefined);
+      assert.deepEqual(vault.listPrefix(""), []);
     }
   });
 });
@@ -311,7 +545,7 @@ describe("Infisical SecretVault and Machine Identity plugin", () => {
 
     await cp.revoke(issued.record.mapaeId, { actorId: "usr_1" });
     assert.equal(deleted, true);
-    assert.equal(vault.get(`cred:${issued.record.mapaeId}:infisical`), undefined);
+    assert.deepEqual(vault.listPrefix(""), []);
   });
 
   it("cleans up created Machine Identity if attaching Universal Auth fails, and protects shared Slack token by default", async () => {

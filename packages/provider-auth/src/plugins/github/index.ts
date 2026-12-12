@@ -1,3 +1,4 @@
+import { requestRevocation, requireRevocationToken } from "../../revocation.js";
 import { readHttpError, type FetchLike, type ServiceAccountConnector } from "../../connector.js";
 
 export function createGitHubAppConnector(options: {
@@ -11,6 +12,7 @@ export function createGitHubAppConnector(options: {
 
   return {
     service: "github",
+    revocation: "token",
     async connect() {
       const res = await fetchFn(
         `${baseUrl}/app/installations/${encodeURIComponent(options.installationId)}/access_tokens`,
@@ -50,18 +52,20 @@ export function createGitHubAppConnector(options: {
       return res.ok ? "active" : "failed";
     },
     async revoke(_binding, storedSecret) {
-      if (!storedSecret) return;
-      const res = await fetchFn(`${baseUrl}/installation/token`, {
-        method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${storedSecret}`,
-          Accept: "application/vnd.github+json",
-          "User-Agent": "agent-mapae/0.0.1",
+      requireRevocationToken(storedSecret);
+      await requestRevocation(
+        fetchFn,
+        `${baseUrl}/installation/token`,
+        {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${storedSecret}`,
+            Accept: "application/vnd.github+json",
+            "User-Agent": "agent-mapae/0.0.1",
+          },
         },
-      });
-      if (!res.ok && res.status !== 401 && res.status !== 404) {
-        throw new Error(`GitHub App token revoke failed: ${await readHttpError(res)}`);
-      }
+        [401, 404],
+      );
     },
   };
 }

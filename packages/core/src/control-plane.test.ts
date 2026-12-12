@@ -43,7 +43,303 @@ function makeStubProvider(
   };
 }
 
+function gate() {
+  let start!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const finish = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    started,
+    release,
+    wait() {
+      start();
+      return finish;
+    },
+  };
+}
+
+const actor = { actorId: "usr_1" };
+const emailRequest = {
+  ...actor,
+  name: "Zero",
+  sponsor: { organizationId: "org_1", sponsorId: "usr_1" },
+  capabilities: ["email"],
+} as const;
+const replaceEmail = { ...actor, replaceCapabilities: ["email"] } as const;
+
 describe("MapaeControlPlane", () => {
+  it("keeps revocation terminal when a slow suspension finishes last", async () => {
+    const suspension = gate();
+    const email = makeStubProvider("email", "email-v1");
+    const providers = new ProviderRegistry().register({
+      ...email,
+      async suspend(id, binding) {
+        await suspension.wait();
+        return email.suspend(id, binding);
+      },
+    });
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+    } = await cp.issue(emailRequest);
+    const pending = cp.suspend(mapaeId, actor);
+    await suspension.started;
+    assert.throws(() => cp.resume(mapaeId, actor), InvalidTransitionError);
+    const revoked = await cp.revoke(mapaeId, { ...actor, reason: "compromised" });
+    suspension.release();
+    const [result] = await Promise.allSettled([pending]);
+
+    assert.equal(cp.getMapae(mapaeId)?.status, "revoked");
+    assert.deepEqual(cp.getMapae(mapaeId), revoked.record);
+    assert.equal(result.status, "rejected");
+    assert.ok(result.reason instanceof InvalidTransitionError);
+    assert.throws(() => cp.resume(mapaeId, actor), InvalidTransitionError);
+    assert.equal(
+      cp.getAuditLog(mapaeId).some((e) => e.action === "mapae.suspended"),
+      false,
+    );
+  });
+
+  it("revokes the replacement without waiting for cleanup of the previous binding", async () => {
+    const cleanup = gate();
+    const revoked: string[] = [];
+    const original = makeStubProvider("email", "email-v1");
+    const replacement = makeStubProvider("email", "email-v2");
+    const providers = new ProviderRegistry().register({
+      ...original,
+      async revoke(id, binding) {
+        revoked.push(binding.providerId);
+        if (revoked.length === 1) await cleanup.wait();
+        return original.revoke(id, binding);
+      },
+    });
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+    } = await cp.issue(emailRequest);
+    providers.replace({
+      ...replacement,
+      async revoke(id, binding) {
+        revoked.push(binding.providerId);
+        return replacement.revoke(id, binding);
+      },
+    });
+    const pending = cp.reissue(mapaeId, replaceEmail);
+    await cleanup.started;
+    const terminal = await cp.revoke(mapaeId, actor);
+    const revokedBeforeCleanup = [...revoked];
+    cleanup.release();
+    const [result] = await Promise.allSettled([pending]);
+
+    assert.equal(cp.getMapae(mapaeId)?.status, "revoked");
+    assert.deepEqual(cp.getMapae(mapaeId), terminal.record);
+    assert.deepEqual(revokedBeforeCleanup, ["email-v1", "email-v2"]);
+    assert.equal(result.status, "rejected");
+    assert.ok(result.reason instanceof InvalidTransitionError);
+    assert.equal(
+      cp.getAuditLog(mapaeId).some((e) => e.action === "mapae.reissued"),
+      false,
+    );
+  });
+
+  it("blocks replacement and invalidates tokens as soon as revocation starts", async () => {
+    const revocation = gate();
+    const email = makeStubProvider("email", "email-v1");
+    const providers = new ProviderRegistry().register({
+      ...email,
+      async revoke(id, binding) {
+        await revocation.wait();
+        return email.revoke(id, binding);
+      },
+    });
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+      token,
+    } = await cp.issue(emailRequest);
+    let provisions = 0;
+    const wallet = makeStubProvider("wallet", "wallet-v1");
+    providers.register({
+      ...wallet,
+      async provision(ctx) {
+        provisions++;
+        return wallet.provision(ctx);
+      },
+    });
+    const pending = cp.revoke(mapaeId, actor);
+    await revocation.started;
+    const verified = await cp.verify(token);
+    const [attempt] = await Promise.allSettled([
+      cp.reissue(mapaeId, { ...actor, replaceCapabilities: ["wallet"] }),
+    ]);
+    revocation.release();
+    await pending;
+    assert.equal(provisions, 0);
+    assert.equal(attempt.status, "rejected");
+    assert.ok(attempt.reason instanceof InvalidTransitionError);
+    assert.deepEqual(verified, { valid: false, reason: "revoked" });
+  });
+
+  it("rejects overlapping reissues without allocating two resources or reusing a version", async () => {
+    const provision = gate();
+    const providers = new ProviderRegistry().register(makeStubProvider("email", "email-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+      token,
+    } = await cp.issue(emailRequest);
+    let provisions = 0;
+    const email = makeStubProvider("email", "email-v2");
+    providers.replace({
+      ...email,
+      async provision(ctx) {
+        const ref = String(++provisions);
+        await provision.wait();
+        return { ...(await email.provision(ctx)), externalRef: ref };
+      },
+    });
+    const pending = cp.reissue(mapaeId, replaceEmail);
+    await provision.started;
+    assert.equal(cp.getMapae(mapaeId)?.status, "rotating");
+    assert.deepEqual(await cp.verify(token), { valid: false, reason: "revoked" });
+    assert.equal((await cp.verify(token, { checkRevocation: false })).valid, true);
+    assert.throws(() => cp.resume(mapaeId, actor), InvalidTransitionError);
+    const overlapping = cp.reissue(mapaeId, replaceEmail);
+    const refresh = cp.reissue(mapaeId, actor);
+    provision.release();
+    const [first, second, third] = await Promise.allSettled([pending, overlapping, refresh]);
+    assert.equal(provisions, 1);
+    assert.equal(first.status, "fulfilled");
+    for (const attempt of [second, third]) {
+      assert.equal(attempt.status, "rejected");
+      assert.ok(attempt.reason instanceof InvalidTransitionError);
+    }
+    assert.equal(first.value.record.version, 2);
+    assert.equal(cp.getMapae(mapaeId)?.capabilities.email?.externalRef, "1");
+    assert.equal((await cp.reissue(mapaeId, actor)).record.version, 3);
+    assert.equal((await cp.verify(first.value.token)).valid, false);
+  });
+
+  it("provisions each kind once per issue and replacement", async () => {
+    let provisions = 0;
+    const revoked: string[] = [];
+    const email = makeStubProvider("email", "email-v1");
+    const providers = new ProviderRegistry().register({
+      ...email,
+      async provision(ctx) {
+        return { ...(await email.provision(ctx)), externalRef: String(++provisions) };
+      },
+      async revoke(id, binding) {
+        revoked.push(binding.externalRef!);
+        return email.revoke(id, binding);
+      },
+    });
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+      partialFailures,
+    } = await cp.issue({
+      ...emailRequest,
+      capabilities: ["email", "email", "phone", "phone"],
+    });
+    const issuedCount = provisions;
+    await cp.reissue(mapaeId, { ...actor, replaceCapabilities: ["email", "email"] });
+    assert.equal(issuedCount, 1);
+    assert.equal(provisions, 2);
+    assert.equal(partialFailures.length, 1);
+    assert.deepEqual(revoked, ["1"]);
+    assert.equal(
+      cp.getAuditLog(mapaeId).filter((e) => e.action === "capability.provisioned").length,
+      2,
+    );
+  });
+
+  it("retains the original binding for later revocation when a replacement fails", async () => {
+    const revoked: CapabilityBinding[] = [];
+    const email = makeStubProvider("email", "email-v1");
+    const providers = new ProviderRegistry().register({
+      ...email,
+      async revoke(id, binding) {
+        revoked.push(binding);
+        return email.revoke(id, binding);
+      },
+    });
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const { record } = await cp.issue(emailRequest);
+    providers.replace(makeStubProvider("email", "email-v2", { failProvision: true }));
+    providers.register(makeStubProvider("wallet", "wallet-v1"));
+    const next = await cp.reissue(record.mapaeId, {
+      ...actor,
+      replaceCapabilities: ["email", "wallet", "phone"],
+    });
+    assert.deepEqual(next.record.capabilities.email, record.capabilities.email);
+    assert.equal(next.record.capabilities.wallet?.status, "active");
+    assert.equal(next.record.capabilities.phone?.status, "failed");
+    assert.equal(
+      cp.getAuditLog(record.mapaeId).filter((e) => e.action === "capability.failed").length,
+      2,
+    );
+    await cp.revoke(record.mapaeId, actor);
+    assert.deepEqual(revoked, [record.capabilities.email]);
+  });
+
+  it("audits an explicit failed replacement as a failure and preserves the old binding", async () => {
+    const providers = new ProviderRegistry().register(makeStubProvider("email", "email-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const { record } = await cp.issue(emailRequest);
+    const email = makeStubProvider("email", "email-v2");
+    providers.replace({
+      ...email,
+      async provision(ctx) {
+        return { ...(await email.provision(ctx)), status: "failed", error: "unavailable" };
+      },
+    });
+    const next = await cp.reissue(record.mapaeId, replaceEmail);
+    assert.deepEqual(next.record.capabilities.email, record.capabilities.email);
+    assert.deepEqual(
+      cp
+        .getAuditLog(record.mapaeId)
+        .slice(-2)
+        .map((e) => e.action),
+      ["capability.failed", "mapae.reissued"],
+    );
+  });
+
+  it("discards a delayed replacement after suspend and resume even when status is active again", async () => {
+    const provision = gate();
+    const providers = new ProviderRegistry().register(makeStubProvider("email", "email-v1"));
+    const cp = new MapaeControlPlane({ issuer: "https://mapae.test", providers });
+    const {
+      record: { mapaeId },
+    } = await cp.issue(emailRequest);
+    const email = makeStubProvider("email", "email-v2");
+    const revoked: string[] = [];
+    providers.replace({
+      ...email,
+      async provision(ctx) {
+        await provision.wait();
+        return email.provision(ctx);
+      },
+      async revoke(id, binding) {
+        revoked.push(binding.providerId);
+        return email.revoke(id, binding);
+      },
+    });
+    const pending = cp.reissue(mapaeId, replaceEmail);
+    await provision.started;
+    await cp.suspend(mapaeId, actor);
+    const resumed = cp.resume(mapaeId, actor);
+    provision.release();
+    await assert.rejects(pending, InvalidTransitionError);
+    assert.deepEqual(cp.getMapae(mapaeId), resumed.record);
+    assert.deepEqual(revoked, ["email-v2"]);
+    assert.equal((await cp.verify(resumed.token)).valid, true);
+  });
+
   it("handles partial failures on issue without blocking activation", async () => {
     const registry = new ProviderRegistry()
       .register(makeStubProvider("email", "stub-email"))
@@ -231,6 +527,7 @@ describe("MapaeControlPlane", () => {
 
   it("prevents async reissue from resurrecting a concurrently revoked Mapae and revokes orphaned bindings", async () => {
     const revokedRefs: string[] = [];
+    const scopes: (string | undefined)[] = [];
     let releaseProvision!: () => void;
     const provisionStarted = new Promise<void>((resolve) => {
       // resolved when slow provider starts provisioning
@@ -258,7 +555,8 @@ describe("MapaeControlPlane", () => {
       async suspend(_id, b) {
         return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
       },
-      async revoke(_id, b) {
+      async revoke(_id, b, scope) {
+        scopes.push(scope);
         revokedRefs.push(b.externalRef ?? "");
         return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
       },
@@ -282,7 +580,8 @@ describe("MapaeControlPlane", () => {
       async suspend(_id, b) {
         return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
       },
-      async revoke(_id, b) {
+      async revoke(_id, b, scope) {
+        scopes.push(scope);
         revokedRefs.push(b.externalRef ?? "");
         return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
       },
@@ -313,10 +612,12 @@ describe("MapaeControlPlane", () => {
     assert.equal(cp.getMapae(issued.record.mapaeId)?.status, "revoked");
     assert.equal(revokedRefs.includes(`${issued.record.mapaeId}-fast`), true);
     assert.equal(revokedRefs.includes(`${issued.record.mapaeId}-slow`), true);
+    assert.deepEqual(scopes, [undefined, "binding"]);
   });
 
   it("revokes replaced capability bindings on reissue and excludes metadata from signed claims", async () => {
     const revokedProviders: string[] = [];
+    const scopes: (string | undefined)[] = [];
     const makeMetaProvider = (providerId: string): CapabilityProvider => ({
       kind: "wallet",
       providerId,
@@ -333,7 +634,8 @@ describe("MapaeControlPlane", () => {
       async suspend(_id, b) {
         return { ...b, status: "suspended", updatedAt: new Date().toISOString() };
       },
-      async revoke(_id, b) {
+      async revoke(_id, b, scope) {
+        scopes.push(scope);
         revokedProviders.push(providerId);
         return { ...b, status: "revoked", updatedAt: new Date().toISOString() };
       },
@@ -362,5 +664,6 @@ describe("MapaeControlPlane", () => {
       replaceCapabilities: ["wallet"],
     });
     assert.deepEqual(revokedProviders, ["wallet-v1"]);
+    assert.deepEqual(scopes, ["binding"]);
   });
 });

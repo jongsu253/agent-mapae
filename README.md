@@ -63,8 +63,8 @@ See [`.env.example`](./.env.example) for all Control Plane and provider environm
 
 ## Security & Reference Status
 
-- **In-memory reference Control Plane**: The built-in HTTP server stores signing keys, Mapae records, and audit logs in memory. Back it with persistent storage and TLS before production use.
-- **Authenticated management API**: `agent-mapae serve` binds to `127.0.0.1` by default and refuses to start with real providers unless `MAPAE_API_KEY` is configured (`Authorization: Bearer <token>`).
+- **Control Plane storage** defaults to memory. For a single server, configure [encrypted SQLite storage and recovery](packages/cli/README.md#storage-and-recovery) to retain keys, Mapae records, the keychain and audit history across restarts. Use TLS for network deployments.
+- **Management API** binds to `127.0.0.1` by default. Configure a global administrator with `MAPAE_API_KEY`, scoped keys with `MAPAE_ORG_API_KEYS`, or both. Clients send `Authorization: Bearer <token>`.
 - **Reference / experimental adapters**: External vendor plugins (`Resend`, `AgentMail`, `Korea AI Tel`, `Stripe Issuing`, `Infisical`, etc.) are reference adapters illustrating the `CapabilityProvider` contract — verify vendor API behavior against your target account before production deployment.
 
 Release tags (`v*`) also publish multi-arch images (`linux/amd64`, `linux/arm64`) to GitHub Container Registry (`ghcr.io/<owner>/agent-mapae`) via `.github/workflows/release-image.yml`.
